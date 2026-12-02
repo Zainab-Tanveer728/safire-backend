@@ -2,6 +2,7 @@
 const express = require('express');
 const router  = express.Router();
 const { protect } = require('../middleware/authMiddleware');
+const { requirePlatformFeature } = require('../middleware/platformFeature');
 const { loadProject, loadMeeting } = require('../middleware/projectAccess');
 const { uploadAudio } = require('../config/audioUpload');
 const c = require('../controllers/meetingController');
@@ -9,7 +10,7 @@ const c = require('../controllers/meetingController');
 // Public (no login): shared transcript link. Keep ABOVE router.use(protect).
 router.get('/shared/:token', c.getSharedTranscript);
 
-router.use(protect);
+router.use(protect, requirePlatformFeature('meetings'));
 
 // All my meetings (keep ABOVE '/:id')
 router.get ('/',                         c.listMyMeetings);

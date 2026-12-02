@@ -19,6 +19,7 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const Project = require('../models/Project');
 const MeetingSession = require('../models/MeetingSession');
+const { ADMIN_DASHBOARD_ROOM } = require('./adminDashboardEvents');
 
 const roomOf = (meetingId) => `meeting:${meetingId}`;
 const idOf = (x) => String(x?._id || x);
@@ -37,7 +38,9 @@ function attachMeetingSignaling(httpServer, { corsOrigin } = {}) {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       if (decoded.purpose) return next(new Error('Not logged in.'));   // password-reset etc. tokens are not logins
       const user = await User.findById(decoded.userId);
-      if (!user) return next(new Error('Not logged in.'));
+      if (!user || user.isSuspended || ['suspended', 'removed'].includes(user.status)) {
+        return next(new Error('Not logged in.'));
+      }
       socket.data.user = user;
       next();
     } catch {
@@ -47,6 +50,7 @@ function attachMeetingSignaling(httpServer, { corsOrigin } = {}) {
 
   io.on('connection', (socket) => {
     const me = socket.data.user;
+    if (me.role === 'admin') socket.join(ADMIN_DASHBOARD_ROOM);
 
     // ── 2. Join one meeting room ───────────────────────────────────────────
     socket.on('meeting:join', async (payload, ack) => {
