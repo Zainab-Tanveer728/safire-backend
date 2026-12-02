@@ -21,6 +21,10 @@ const jobSchema = new mongoose.Schema({
   status:      { type: String, enum: ['draft', 'open', 'in_progress', 'closed'], default: 'open' },
   hiredFreelancer: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   project:     { type: mongoose.Schema.Types.ObjectId, ref: 'Project' },
+  moderationStatus: { type: String, enum: ['visible', 'hidden'], default: 'visible' },
+  moderationReason: { type: String, trim: true, maxlength: 1000, default: '' },
+  moderatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  moderatedAt: { type: Date, default: null },
 }, { timestamps: true });
 
 jobSchema.index({ client: 1, createdAt: -1 });

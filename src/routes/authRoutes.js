@@ -386,6 +386,7 @@ const passport   = require('passport');
 const router     = express.Router();
 
 const User = require('../models/User');
+const PlatformSettings = require('../models/PlatformSettings');
 const ClientProfile = require('../models/ClientProfile');
 const { protect } = require('../middleware/authMiddleware');
 const { buildUserPayload } = require('../utils/userPayload');
@@ -399,11 +400,35 @@ const {
   getGitHubData,
 } = require('../controllers/authController');
 
+async function checkRegistrationAvailability(req, res, next) {
+  try {
+    const settings = await PlatformSettings.findOne({ key: 'global' }).select('registrationEnabled maintenanceMode').lean();
+    if (settings?.maintenanceMode) {
+      return res.status(503).json({ message: 'Registration is unavailable while Safire is under maintenance.' });
+    }
+
+    if (settings?.registrationEnabled === false) {
+      return res.status(503).json({ message: 'New registrations are temporarily closed.' });
+    }
+    return next();
+  } catch (error) {
+    console.error('[Registration availability]', error.message);
+    return res.status(503).json({ message: 'Registration availability could not be verified.' });
+  }
+}
+
+function checkOAuthRegistrationAvailability(req, res, next) {
+  if (['client', 'freelancer'].includes(req.query.role)) {
+    return checkRegistrationAvailability(req, res, next);
+  }
+  return next();
+}
+
 // ════════════════════════════════════════════════════════════════
 //  GOOGLE OAUTH
 // ════════════════════════════════════════════════════════════════
 
-router.get('/google', (req, res, next) => {
+router.get('/google', checkOAuthRegistrationAvailability, (req, res, next) => {
   const role = req.query.role || 'login';
   req.oauthRole = role;
   passport.authenticate('google', {
@@ -433,9 +458,19 @@ router.get('/google/callback',
       { expiresIn: '7d' }
     );
     const name            = encodeURIComponent(req.user.name || '');
-    const profileComplete = req.user.onboarding?.basicProfileDone ? 'true' : 'false';
+    const profileComplete = (
+      req.user.onboarding?.basicProfileDone ||
+      req.user.headline ||
+      req.user.company?.companyName
+    ) ? 'true' : 'false';
+    const onboarding = req.user.onboarding || {};
     res.redirect(
-      `${process.env.FRONTEND_URL}/auth/callback?token=${token}&role=${req.user.role}&name=${name}&profileComplete=${profileComplete}`
+      `${process.env.FRONTEND_URL}/auth/callback?token=${token}&role=${req.user.role}&name=${name}` +
+      `&profileComplete=${profileComplete}&workflowStarted=${!!onboarding.workflowStarted}` +
+      `&socialLinked=${!!(onboarding.socialLinked || req.user.githubUsername || req.user.resumeUrl)}` +
+      `&aiProcessingDone=${!!(onboarding.aiProcessingDone || req.user.skills?.length)}` +
+      `&skillsReviewed=${!!onboarding.skillsReviewed}` +
+      `&newAccount=${req.newOAuthAccount === true}`
     );
   }
 );
@@ -476,27 +511,74 @@ router.post('/check-email', async (req, res) => {
   }
 });
 
-router.post('/register/client', registerLimiter, registerClientValidator, validateRequest, registerClient);
+router.post('/register/client', registerLimiter, checkRegistrationAvailability, registerClientValidator, validateRequest, registerClient);
 
-router.post('/register', registerLimiter, async (req, res) => {
+router.post('/register', registerLimiter, checkRegistrationAvailability, async (req, res) => {
   try {
     const { name, email, password, role } = req.body;
-    if (!name || !email || !password || !role)
+    const normalizedName = typeof name === 'string' ? name.trim() : '';
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!normalizedName || !normalizedEmail || !password || !role)
       return res.status(400).json({ message: 'All fields are required.' });
 
-    if (role === 'admin')
-      return res.status(400).json({ message: 'Invalid role.' });
+    if (!['client', 'freelancer'].includes(role))
+      return res.status(400).json({ message: 'Choose a valid account type.' });
+    if (normalizedName.length < 2 || normalizedName.length > 60)
+      return res.status(400).json({ message: 'Name must be between 2 and 60 characters.' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail))
+      return res.status(400).json({ message: 'Enter a valid email address.' });
+    if (typeof password !== 'string' || password.length < 8 || password.length > 128)
+      return res.status(400).json({ message: 'Password must be between 8 and 128 characters.' });
+    if (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password))
+      return res.status(400).json({ message: 'Password must contain at least one letter and one number.' });
 
-    const existing = await User.findOne({ email });
-    if (existing) return res.status(400).json({ message: 'Email already registered.' });
+    const existing = await User.findOne({ email: normalizedEmail });
+    if (existing) {
+      if (!existing.isVerified && existing.role === role && existing.password) {
+        const otp = crypto.randomInt(100000, 1000000).toString();
+        await User.updateOne(
+          { _id: existing._id },
+          { $set: { otp, otpExpiry: new Date(Date.now() + 10 * 60 * 1000) } }
+        );
+        const emailSent = await sendOtpEmail(normalizedEmail, otp, 10);
+        return res.status(200).json({
+          code: 'ACCOUNT_PENDING_VERIFICATION',
+          message: emailSent
+            ? 'Your account already exists but email verification is incomplete. A new code has been sent.'
+            : 'Your account exists but email verification is incomplete. Use "Resend code" to try again.',
+          emailSent,
+          userId: existing._id,
+          email: normalizedEmail,
+          role,
+        });
+      }
+
+      return res.status(409).json({
+        code: 'ACCOUNT_ALREADY_EXISTS',
+        message: 'An account with this email already exists. Please sign in instead.',
+      });
+    }
 
     const hashed    = await bcrypt.hash(password, 12);
     const otp       = crypto.randomInt(100000, 1000000).toString(); // B6
     const otpExpiry = new Date(Date.now() + 10 * 60 * 1000);
 
-    const user = await User.create({ name, email, password: hashed, role, otp, otpExpiry });
-    if (role === 'client') await ClientProfile.create({ userId: user._id });
-    const emailSent = await sendOtpEmail(email, otp, 10);
+    const user = await User.create({
+      name: normalizedName,
+      email: normalizedEmail,
+      password: hashed,
+      role,
+      otp,
+      otpExpiry,
+      onboarding: { workflowStarted: true },
+    });
+    if (role === 'client') {
+      await ClientProfile.create({
+        userId: user._id,
+        country: typeof req.body.country === 'string' ? req.body.country.trim() : null,
+      });
+    }
+    const emailSent = await sendOtpEmail(normalizedEmail, otp, 10);
 
     res.status(201).json({
       message: emailSent
@@ -558,7 +640,12 @@ router.post('/login', async (req, res) => {
 
     // Unverified
     if (!user.isVerified) {
-      return res.status(403).json({ message: 'Please verify your email first.', userId: user._id });
+      return res.status(403).json({
+        message: 'Please verify your email first.',
+        userId: user._id,
+        email: user.email,
+        role: user.role,
+      });
     }
 
     // Suspended / removed
@@ -596,6 +683,66 @@ router.post('/login', async (req, res) => {
   } catch (err) {
     console.error('[Login]', err.message);
     res.status(500).json({ message: 'Server error.' });
+  }
+});
+
+router.post('/admin/login', async (req, res) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = req.body?.password;
+    if (!email || typeof password !== 'string' || !password) {
+      return res.status(400).json({ message: 'Email and password are required.' });
+    }
+
+    const user = await User.findOne({ email });
+    if (!user || user.role !== 'admin' || !user.password) {
+      return res.status(401).json({ message: 'Invalid administrator email or password.' });
+    }
+
+    if (user.lockUntil && user.lockUntil > Date.now()) {
+      const minutesLeft = Math.ceil((user.lockUntil - Date.now()) / 60000);
+      return res.status(423).json({ message: `Account locked. Try again in ${minutesLeft} minute(s).` });
+    }
+
+    if (!(await bcrypt.compare(password, user.password))) {
+      const lockExpired = user.lockUntil && user.lockUntil <= Date.now();
+      const attempts = (lockExpired ? 0 : (user.loginAttempts || 0)) + 1;
+      await User.updateOne({ _id: user._id }, {
+        $set: {
+          loginAttempts: attempts,
+          lockUntil: attempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null,
+        },
+      });
+      return res.status(401).json({ message: 'Invalid administrator email or password.' });
+    }
+
+    if (!user.isVerified) {
+      return res.status(403).json({ message: 'Administrator account is not verified. Contact the system owner.' });
+    }
+    if (user.status === 'suspended' || user.status === 'removed' || user.isSuspended) {
+      return res.status(403).json({ message: 'Administrator account is disabled. Contact the system owner.' });
+    }
+    if (user.status !== 'active') {
+      return res.status(403).json({ message: 'Administrator account is not active.' });
+    }
+
+    await User.updateOne({ _id: user._id }, { $set: { loginAttempts: 0, lockUntil: null } });
+    const token = jwt.sign(
+      { userId: user._id, role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: '7d' },
+    );
+    const userPayload = await buildUserPayload(user);
+    return res.json({
+      token,
+      role: user.role,
+      name: user.name,
+      userId: user._id,
+      user: userPayload,
+    });
+  } catch (error) {
+    console.error('[Admin login]', error.message);
+    return res.status(500).json({ message: 'Could not sign in to the admin console.' });
   }
 });
 

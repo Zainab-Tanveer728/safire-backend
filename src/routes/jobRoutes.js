@@ -2,12 +2,13 @@
 const express = require('express');
 const router  = express.Router();
 const { protect } = require('../middleware/authMiddleware');
+const { requirePlatformFeature } = require('../middleware/platformFeature');
 const c = require('../controllers/jobController');
 
 const only = (role) => (req, res, next) =>
   req.user && req.user.role === role ? next() : res.status(403).json({ message: `Only ${role}s can do this.` });
 
-router.use(protect);
+router.use(protect, requirePlatformFeature('marketplace'));
 
 router.post('/',                              only('client'),     c.createJob);
 router.get ('/',                              c.listJobs);   // clients: own jobs, freelancers: open jobs

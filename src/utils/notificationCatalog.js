@@ -1,14 +1,3 @@
-// src/utils/notificationCatalog.js
-// ONE list of EVERY notification the whole Safire system can send (from the SRS/SDS).
-//
-// HOW TO USE (from any controller, now or after a module is built):
-//     const { notify } = require('../services/notificationService');
-//     await notify(userId, { type: 'transcript_ready', data: { projectId, transcriptId, projectTitle } });
-// The catalog below turns "type + data" into the title, message, page link, colour
-// and (if the SRS says so) the email. See NOTIFICATIONS_GUIDE.md for every type.
-//
-// ADDING A NEW KIND LATER: add one entry here. Nothing else needs to change.
-
 const SEVERITIES = ['info', 'success', 'warning', 'action_required'];
 const CATEGORIES = [
   'account', 'project', 'meeting', 'requirements', 'proposals',

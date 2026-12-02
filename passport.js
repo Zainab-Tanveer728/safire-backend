@@ -53,12 +53,14 @@ if (!googleClientId || !googleClientSecret) {
           googleId:     profile.id,
           onboarding: {
             emailVerified:    true,
+            workflowStarted:  true,
             basicProfileDone: false,
             socialLinked:     false,
             aiProcessingDone: false,
             skillsReviewed:   false,
           }
         });
+        req.newOAuthAccount = true;
 
         if (assignedRole === 'client') {
           await ClientProfile.create({ userId: user._id });

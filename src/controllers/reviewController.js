@@ -3,6 +3,7 @@
 const mongoose = require('mongoose');
 const Project = require('../models/Project');
 const Review  = require('../models/Review');
+const { recordBehaviorActivity } = require('../services/behaviorActivityService');
 const User    = require('../models/User');
 const { notify } = require('../services/notificationService');
 let Dispute = null; try { Dispute = require('../models/Dispute'); } catch (_) { /* Module 5 not installed */ }
@@ -160,6 +161,13 @@ exports.report = wrap(async (req, res) => {
   if ((r.reports || []).some((x) => String(x.by) === String(req.user._id))) return res.status(409).json({ message: 'You have already reported this review.' });
   r.reports.push({ by: req.user._id, reason: reason.slice(0, 300) });
   await r.save();
+  await recordBehaviorActivity({
+    userId: r.reviewee,
+    userRole: r.revieweeRole,
+    eventType: 'REPORT_RECEIVED',
+    targetId: r._id,
+    recipientId: req.user._id,
+  }).catch((err) => console.error('[Behavior activity]', err.message));
   res.json({ ok: true });
 });
 

@@ -2,10 +2,11 @@
 const express = require('express');
 const router  = express.Router();
 const { protect } = require('../middleware/authMiddleware');
+const { requirePlatformFeature } = require('../middleware/platformFeature');
 const { loadProject, loadMeeting, loadRequirement } = require('../middleware/projectAccess');
 const c = require('../controllers/requirementController');
 
-router.use(protect);
+router.use(protect, requirePlatformFeature('requirementExtraction'));
 
 // By project
 router.get ('/project/:projectId',      loadProject('projectId'),                  c.listForProject);

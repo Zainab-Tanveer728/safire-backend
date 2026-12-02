@@ -32,6 +32,7 @@ exports.registerClient = async (req, res) => {
     status: "pending",
     otp,
     otpExpiry,
+    onboarding: { workflowStarted: true },
   });
 
   // Create empty client profile placeholder
