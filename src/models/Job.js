@@ -52,6 +52,10 @@ const jobSchema = new mongoose.Schema({
   project:     { type: mongoose.Schema.Types.ObjectId, ref: 'Project' },
 
   scamScan:    { type: scamScanSchema, select: false },
+  moderationStatus: { type: String, enum: ['visible', 'hidden'], default: 'visible' },
+  moderationReason: { type: String, trim: true, maxlength: 1000, default: '' },
+  moderatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  moderatedAt: { type: Date, default: null },
 }, { timestamps: true });
 
 jobSchema.index({ client: 1, createdAt: -1 });

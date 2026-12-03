@@ -8,6 +8,7 @@ const ChangeRequest        = require('../models/ChangeRequest');
 const ExtractedRequirement = require('../models/ExtractedRequirement');
 const User                 = require('../models/User');
 const { notify } = require('../services/notificationService');
+const AdminAuditLog = require('../models/AdminAuditLog');
 
 const clean       = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const otherParty  = (party) => (party === 'client' ? 'freelancer' : 'client');
@@ -125,6 +126,13 @@ exports.resolve = async (req, res) => {
       { returnDocument: 'after' },
     );
     if (!updated) return res.status(409).json({ message: 'This dispute is already resolved.' });
+    await AdminAuditLog.create({
+      adminId: req.user._id,
+      action: 'dispute_resolved',
+      targetUserId: req.dispute.raisedBy,
+      reason: note,
+      metadata: { disputeId: updated._id, projectId: req.project._id, decision },
+    });
 
     if (decision === 'terminate_project') {
       await require('../models/Project').updateOne({ _id: req.project._id, status: { $in: ['active', 'paused', 'disputed'] } },

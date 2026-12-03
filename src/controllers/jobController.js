@@ -13,6 +13,7 @@ const JobApplication = require('../models/JobApplication');
 const Project        = require('../models/Project');
 const User           = require('../models/User');
 const { notify, notifyAdmins } = require('../services/notificationService');
+const { recordBehaviorActivity } = require('../services/behaviorActivityService');
 const { scanJobPost } = require('../services/aiScamService');
 const { ratingSummaries } = require('./reviewController');
 
@@ -137,6 +138,13 @@ exports.createJob = wrap(async (req, res) => {
   }
   const check = await scamCheck(data, req.user);
   const job = await Job.create({ ...data, client: req.user._id, status: check.status, scamScan: check.scamScan });
+  await recordBehaviorActivity({
+    userId: req.user._id,
+    userRole: req.user.role,
+    eventType: 'JOB_CREATED',
+    targetId: job._id,
+    content: `${job.title}\n${job.description}`,
+  }).catch((err) => console.error('[Behavior activity]', err.message));
   await announceScreening(job, check);
   res.status(201).json(screeningReply(job, check));
 });
@@ -155,6 +163,13 @@ exports.updateJob = wrap(async (req, res) => {
   job.status = check.status;
   job.scamScan = check.scamScan;
   await job.save();
+  await recordBehaviorActivity({
+  userId: req.user._id,
+  userRole: req.user.role,
+  eventType: 'JOB_CREATED',
+  targetId: job._id,
+  content: `${job.title}\n${job.description}`,
+}).catch((err) => console.error('[Behavior activity]', err.message));
   await announceScreening(job, check);
   res.json(screeningReply(job, check));
 });
@@ -180,6 +195,12 @@ exports.deleteDraft = wrap(async (req, res) => {
   const job = await ownJob(req, res); if (!job) return;
   if (job.status !== 'draft') return res.status(409).json({ message: 'Only a draft can be deleted. Close the job instead.' });
   await job.deleteOne();
+  await recordBehaviorActivity({
+    userId: req.user._id,
+    userRole: req.user.role,
+    eventType: 'JOB_DELETED',
+    targetId: job._id,
+  }).catch((err) => console.error('[Behavior activity]', err.message));
   res.json({ ok: true });
 });
 
@@ -193,6 +214,7 @@ exports.listJobs = wrap(async (req, res) => {
     if (['draft', 'open', 'under_review', 'removed', 'in_progress', 'closed'].includes(status)) filter.status = status;
   } else {
     filter.status = 'open';
+    filter.moderationStatus = { $ne: 'hidden' };
   }
   if (q) { const r = new RegExp(esc(q), 'i'); filter.$or = [{ title: r }, { description: r }, { skills: r }]; }
   if (skill) filter.skills = new RegExp(`^${esc(skill)}$`, 'i');
@@ -216,7 +238,10 @@ exports.listJobs = wrap(async (req, res) => {
 // GET /api/jobs/:id
 exports.getJob = wrap(async (req, res) => {
   if (!isId(req.params.id)) return res.status(400).json({ message: 'Invalid job id.' });
-  const job = await Job.findById(req.params.id)
+  const job = await Job.findOne({
+    _id: req.params.id,
+    ...(req.user.role === 'freelancer' ? { moderationStatus: { $ne: 'hidden' } } : {}),
+  })
     .populate('client', `${CLIENT_FIELDS} headline location`).lean();
   if (!job) return res.status(404).json({ message: 'Job not found.' });
 
@@ -241,6 +266,12 @@ exports.closeJob = wrap(async (req, res) => {
   const job = await ownJob(req, res); if (!job) return;
   if (!['open', 'under_review'].includes(job.status)) return res.status(409).json({ message: 'Only an open job can be closed.' });
   job.status = 'closed'; await job.save();
+  await recordBehaviorActivity({
+    userId: req.user._id,
+    userRole: req.user.role,
+    eventType: 'JOB_CLOSED',
+    targetId: job._id,
+  }).catch((err) => console.error('[Behavior activity]', err.message));
   const live = { $in: ['invited', 'pending', 'shortlisted', 'offered'] };
   const pending = await JobApplication.find({ job: job._id, status: live }).select('freelancer');
   await JobApplication.updateMany({ job: job._id, status: live }, { $set: { status: 'rejected' }, $unset: { offerSlot: '' } });
@@ -297,6 +328,14 @@ exports.apply = wrap(async (req, res) => {
       throw err;
     }
   }
+  await recordBehaviorActivity({
+    userId: req.user._id,
+    userRole: req.user.role,
+    eventType: 'PROPOSAL_SUBMITTED',
+    targetId: application._id,
+    recipientId: job.client,
+    content: coverLetter,
+  }).catch((err) => console.error('[Behavior activity]', err.message));
   await notify(job.client, {
     type: 'new_application', title: 'New application',
     message: `${req.user.name || 'A freelancer'} applied to "${job.title}".`,
@@ -617,6 +656,14 @@ exports.postMessage = wrap(async (req, res) => {
     { $push: { messages: { $each: [{ sender: req.user._id, text: text.slice(0, 2000), createdAt: new Date() }], $slice: -300 } } },
     { returnDocument: 'after' });
   if (!updated) return res.status(409).json({ message: 'This conversation is closed.' });
+  await recordBehaviorActivity({
+    userId: req.user._id,
+    userRole: req.user.role,
+    eventType: 'MESSAGE_SENT',
+    targetId: app._id,
+    recipientId: isClient ? app.freelancer : job.client,
+    content: text,
+  }).catch((err) => console.error('[Behavior activity]', err.message));
   await notify(isClient ? app.freelancer : job.client, {
     type: 'application_message', title: 'New message',
     message: `${req.user.name || 'Someone'} wrote to you about "${job.title}".`,
@@ -640,7 +687,7 @@ async function ownApplication(req, res) {
 exports.freelancerProfile = wrap(async (req, res) => {
   if (!isId(req.params.id)) return res.status(400).json({ message: 'Invalid id.' });
   const u = await User.findOne({ _id: req.params.id, role: 'freelancer', status: { $nin: ['suspended', 'removed'] } })
-    .select('name avatarUrl headline bio location trustScore.overall skills.name skills.verified portfolio githubUrl linkedinUrl websiteUrl githubStats.publicRepos githubStats.topLanguages createdAt').lean();
+    .select('name avatarUrl isVerified headline bio location trustScore.overall skills.name skills.verified portfolio githubUrl linkedinUrl websiteUrl githubStats.publicRepos githubStats.topLanguages createdAt').lean();
   if (!u) return res.status(404).json({ message: 'Freelancer not found.' });
   const [completed, active] = await Promise.all([
     Project.countDocuments({ freelancer: u._id, status: 'completed' }),
@@ -648,7 +695,7 @@ exports.freelancerProfile = wrap(async (req, res) => {
   ]);
   const rating = (await ratingSummaries([u._id], 'freelancer'))[String(u._id)] || { avg: 0, count: 0 };
   res.json({ freelancer: {
-    rating, _id: u._id, name: u.name, avatarUrl: u.avatarUrl, headline: u.headline, bio: u.bio, location: u.location,
+    rating, _id: u._id, name: u.name, avatarUrl: u.avatarUrl, emailVerified: !!u.isVerified, headline: u.headline, bio: u.bio, location: u.location,
     trustScore: u.trustScore?.overall ?? 0, memberSince: u.createdAt,
     skills: (u.skills || []).map((s) => ({ name: s.name, verified: !!s.verified })),
     portfolio: (u.portfolio || []).map((p) => ({ title: p.title, description: p.description, url: p.url, techStack: p.techStack })),

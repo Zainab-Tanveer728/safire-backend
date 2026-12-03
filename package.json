@@ -5,7 +5,12 @@
   "main": "src/app.js",
   "scripts": {
     "dev": "nodemon src/app.js",
-    "start": "node src/app.js"
+    "start": "node src/app.js",
+    "test:behavior": "node --test tests/behaviorDetection.test.js",
+    "test:atlas": "node --test tests/adminAtlas.integration.test.js",
+    "test:atlas:readonly": "node --test tests/adminAtlas.readonly.test.js",
+    "test:health": "node --test tests/systemHealth.test.js",
+    "test:dashboard-events": "node --test tests/adminDashboardEvents.test.js"
   },
   "repository": {
     "type": "git",

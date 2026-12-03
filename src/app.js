@@ -8,10 +8,10 @@ const path      = require('path');
 const fs        = require('fs');   // <-- MODULE 2 (wapas joda)
 const http = require('http');
 const { attachMeetingSignaling } = require('./socket/meetingSignaling'); 
+const { startAdminDashboardChangeStream } = require('./socket/adminDashboardEvents');
 const connectDB = require('./config/db');
 
-// ── DB + Passport ──────────────────────────────────────────────────────────
-connectDB();
+// ── Passport ───────────────────────────────────────────────────────────────
 require('../passport');
 
 const app = express();
@@ -95,4 +95,21 @@ app.get('/', (req, res) => res.send('API is running.'));
 const PORT = process.env.PORT || 5000;
 const server = http.createServer(app);
 app.set('io', attachMeetingSignaling(server));      // live call messages + "meeting ended" push
-server.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+
+async function startServer() {
+  await connectDB();
+  startAdminDashboardChangeStream(app.get('io'));
+  require('./services/changeRequestScheduler').start();
+  server.listen(PORT, () => {
+    console.log(`Server ready on port ${PORT}`);
+  });
+}
+
+if (require.main === module) {
+  startServer().catch((error) => {
+    console.error(`[Startup] MongoDB connection failed; server was not started: ${error.message}`);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, server, startServer };

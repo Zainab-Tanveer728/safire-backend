@@ -494,6 +494,7 @@ const userSchema = new mongoose.Schema(
     onboarding: {
       roleSelected:     { type: Boolean, default: false },
       emailVerified:    { type: Boolean, default: false },
+      workflowStarted:  { type: Boolean, default: false },
       basicProfileDone: { type: Boolean, default: false },
       socialLinked:     { type: Boolean, default: false },
       aiProcessingDone: { type: Boolean, default: false },
