@@ -279,6 +279,9 @@
 //   userSchema.aiProfile   -> NEW: summary / level / main area from the AI analysis (Module 2 reads it)
 //   userSchema.githubCache -> NEW: repos + language bytes from GitHub, reused for 6 hours
 //   userSchema.notificationSettings -> NEW: which notification types the user switched off
+// CHANGED for Module 4 (search for "Module 4"):
+//   trustScoreSchema       -> NEW paymentScore + level (saved by services/trustEngine.js)
+//   userSchema             -> NEW paymentVerified + signupIp (read by the fake-profile and trust-score AI)
 // If you added your own fields to this file before, copy them into this version.
 const mongoose = require("mongoose");
 
@@ -348,6 +351,9 @@ const trustScoreSchema = new mongoose.Schema({
   behaviorScore:     { type: Number, default: 0 },
   verificationScore: { type: Number, default: 0 },
   feedbackScore:     { type: Number, default: 0 },
+  // Module 4 (NEW): saved by services/trustEngine.js. "level" is only set by Module 4 (trusted | warning | suspend)
+  paymentScore:      { type: Number, default: 0 },
+  level:             { type: String },
   lastUpdated:       { type: Date, default: Date.now },
 });
 
@@ -458,6 +464,10 @@ const userSchema = new mongoose.Schema(
     trustScore: { type: trustScoreSchema, default: () => ({}) },
     isFlagged:  { type: Boolean, default: false },
     flagReason: { type: String },
+
+    // ── Module 4 (NEW): read by the fake-profile and trust-score AI ──────────
+    paymentVerified: { type: Boolean, default: false },   // set when the user's payment method is verified
+    signupIp:        { type: String },                    // used by the duplicate-profile check (same IP)
 
     // ── Client Company Profile ───────────────────────────────────────────────
     company: { type: companyProfileSchema, default: () => ({}) },

@@ -3,13 +3,18 @@
 //   post job (+ screening questions) -> freelancers apply with answers (or get invited) -> client opens the proposal
 //   ("viewed"), shortlists, chats -> client sends ONE offer -> the freelancer accepts or declines
 //   -> only when the freelancer accepts is the Project created.
+//
+// Module 4 (FE-1): when a job is PUBLISHED it is scanned by the AI scam detector first.
+//   low risk    -> status "open" (live)
+//   medium/high -> status "under_review" (hidden from freelancers until an admin decides; see scamController.js)
 const mongoose = require('mongoose');
 const Job            = require('../models/Job');
 const JobApplication = require('../models/JobApplication');
 const Project        = require('../models/Project');
 const User           = require('../models/User');
-const { notify }     = require('../services/notificationService');
+const { notify, notifyAdmins } = require('../services/notificationService');
 const { recordBehaviorActivity } = require('../services/behaviorActivityService');
+const { scanJobPost } = require('../services/aiScamService');
 const { ratingSummaries } = require('./reviewController');
 
 const PERSON = 'name avatarUrl headline location trustScore.overall';
@@ -82,25 +87,69 @@ function readJobForm(b, { draft }) {
   } };
 }
 
+// ── Scam check (Module 4, FE-1) ─────────────────────────────────────────────
+// Runs when a job is published. Returns { status, scamScan, held } where status is the job status to save.
+// If the AI service cannot be reached the post is HELD for an admin (safe default). For local development you can
+// set SCAM_FAIL_OPEN=true in .env to publish anyway while the AI service is switched off.
+async function scamCheck(jobData, user) {
+  try {
+    const scan = await scanJobPost({ ...jobData, companyProfile: user?.company?.description });
+    const held = scan.riskLevel !== 'low';
+    return { status: held ? 'under_review' : 'open', held, scamScan: { status: 'scanned', ...scan, scannedAt: new Date() } };
+  } catch (err) {
+    console.error('[Scam] scan failed:', err.message);
+    const failOpen = String(process.env.SCAM_FAIL_OPEN || '').toLowerCase() === 'true';
+    return { status: failOpen ? 'open' : 'under_review', held: !failOpen, failed: true,
+      scamScan: { status: 'failed', error: String(err.message).slice(0, 200), scannedAt: new Date() } };
+  }
+}
+
+// Tells the client (and the admins when the post is held) what happened. Never throws.
+async function announceScreening(job, check) {
+  if (!check.held) {
+    await notify(job.client, { type: 'job_post_published', data: { jobTitle: job.title, jobId: job._id } });
+    return;
+  }
+  await notify(job.client, { type: 'job_post_held', data: { jobTitle: job.title, jobId: job._id } });
+  const how = check.failed ? 'the AI scan was unavailable' : `${check.scamScan.riskLevel} risk`;
+  await notifyAdmins({ type: 'admin_review_needed', data: { kind: 'job_post', summary: `"${job.title}" was held for review (${how}).` } });
+}
+
+// What the client is told. No scores or phrases are shown, so a scammer cannot tune a post to slip past the check.
+function screeningReply(job, check) {
+  const out = job.toObject();
+  delete out.scamScan;
+  return { job: out, moderation: {
+    held: check.held,
+    message: check.held
+      ? 'Your job post needs a short safety review by our team before it goes live. We will notify you.'
+      : 'Your job post is live.',
+  } };
+}
+
 // POST /api/jobs   (client)   body.draft = true saves a draft instead of publishing
 exports.createJob = wrap(async (req, res) => {
   const draft = req.body?.draft === true || req.body?.draft === 'true';
   const { error, data } = readJobForm(req.body || {}, { draft });
   if (error) return res.status(400).json({ message: error });
-  const job = await Job.create({ ...data, client: req.user._id, status: draft ? 'draft' : 'open' });
-  if (!draft) {
-    await recordBehaviorActivity({
-      userId: req.user._id,
-      userRole: req.user.role,
-      eventType: 'JOB_CREATED',
-      targetId: job._id,
-      content: `${job.title}\n${job.description}`,
-    }).catch((err) => console.error('[Behavior activity]', err.message));
+  if (draft) {
+    const job = await Job.create({ ...data, client: req.user._id, status: 'draft' });
+    return res.status(201).json({ job });
   }
-  res.status(201).json({ job });
+  const check = await scamCheck(data, req.user);
+  const job = await Job.create({ ...data, client: req.user._id, status: check.status, scamScan: check.scamScan });
+  await recordBehaviorActivity({
+    userId: req.user._id,
+    userRole: req.user.role,
+    eventType: 'JOB_CREATED',
+    targetId: job._id,
+    content: `${job.title}\n${job.description}`,
+  }).catch((err) => console.error('[Behavior activity]', err.message));
+  await announceScreening(job, check);
+  res.status(201).json(screeningReply(job, check));
 });
 
-// PUT /api/jobs/:id   (owner)  edit a draft; body.publish = true also publishes it
+// PUT /api/jobs/:id   (owner)  edit a draft; body.publish = true also publishes it (and runs the scam check)
 exports.updateJob = wrap(async (req, res) => {
   const job = await ownJob(req, res); if (!job) return;
   if (job.status !== 'draft') return res.status(409).json({ message: 'Only a draft can be edited.' });
@@ -108,18 +157,37 @@ exports.updateJob = wrap(async (req, res) => {
   const { error, data } = readJobForm(req.body || {}, { draft: !publish });
   if (error) return res.status(400).json({ message: error });
   Object.assign(job, data);
-  if (publish) job.status = 'open';
+  if (!publish) { await job.save(); return res.json({ job }); }
+
+  const check = await scamCheck(data, req.user);
+  job.status = check.status;
+  job.scamScan = check.scamScan;
   await job.save();
-  if (publish) {
-    await recordBehaviorActivity({
-      userId: req.user._id,
-      userRole: req.user.role,
-      eventType: 'JOB_CREATED',
-      targetId: job._id,
-      content: `${job.title}\n${job.description}`,
-    }).catch((err) => console.error('[Behavior activity]', err.message));
-  }
-  res.json({ job });
+  await recordBehaviorActivity({
+  userId: req.user._id,
+  userRole: req.user.role,
+  eventType: 'JOB_CREATED',
+  targetId: job._id,
+  content: `${job.title}\n${job.description}`,
+}).catch((err) => console.error('[Behavior activity]', err.message));
+  await announceScreening(job, check);
+  res.json(screeningReply(job, check));
+});
+
+// GET /api/jobs/scam-check   (client)  safe status summary for the client's own job posts
+exports.myScamChecks = wrap(async (req, res) => {
+  const jobs = await Job.find({ client: req.user._id, status: { $ne: 'draft' } })
+    .select('title status createdAt +scamScan')
+    .sort({ createdAt: -1 }).limit(100).lean();
+  res.json({ jobs: jobs.map((job) => ({
+    _id: job._id,
+    title: job.title,
+    status: job.status,
+    createdAt: job.createdAt,
+    scanStatus: job.scamScan?.status || 'not_scanned',
+    scannedAt: job.scamScan?.scannedAt || null,
+    reviewDecision: job.scamScan?.review?.decision || null,
+  })) });
 });
 
 // DELETE /api/jobs/:id   (owner)  drafts only
@@ -143,7 +211,7 @@ exports.listJobs = wrap(async (req, res) => {
   const filter = {};
   if (req.user.role === 'client') {
     filter.client = req.user._id;
-    if (['draft', 'open', 'in_progress', 'closed'].includes(status)) filter.status = status;
+    if (['draft', 'open', 'under_review', 'removed', 'in_progress', 'closed'].includes(status)) filter.status = status;
   } else {
     filter.status = 'open';
     filter.moderationStatus = { $ne: 'hidden' };
@@ -193,10 +261,10 @@ exports.getJob = wrap(async (req, res) => {
   res.json(out);
 });
 
-// POST /api/jobs/:id/close   (owner)  - stop taking applications without hiring
+// POST /api/jobs/:id/close   (owner)  - stop taking applications without hiring (also withdraws a post that is under review)
 exports.closeJob = wrap(async (req, res) => {
   const job = await ownJob(req, res); if (!job) return;
-  if (job.status !== 'open') return res.status(409).json({ message: 'Only an open job can be closed.' });
+  if (!['open', 'under_review'].includes(job.status)) return res.status(409).json({ message: 'Only an open job can be closed.' });
   job.status = 'closed'; await job.save();
   await recordBehaviorActivity({
     userId: req.user._id,

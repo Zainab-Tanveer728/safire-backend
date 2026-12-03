@@ -6,6 +6,7 @@
 const User = require("../models/User");
 const AdminAuditLog = require("../models/AdminAuditLog");
 const bcrypt = require("bcryptjs");
+const { scheduleProfileAnalysis } = require("../services/fakeProfileService");
 
 // ── Helper: build time range filter ─────────────────────────────────────────
 function getDateFilter(range) {
@@ -238,6 +239,7 @@ exports.createUser = async (req, res) => {
       status: "active",
       isVerified: true,
     });
+    scheduleProfileAnalysis(user);
 
     await AdminAuditLog.create({
       adminId: req.user.id,

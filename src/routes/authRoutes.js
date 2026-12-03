@@ -394,6 +394,7 @@ const { sendOtpEmail, sendPasswordResetEmail, sendVerifiedEmail } = require('../
 const { registerClient } = require('../controllers/clientController');
 const { registerClientValidator } = require('../validators/clientValidator');
 const { validateRequest } = require('../middleware/validate');
+const { scheduleProfileAnalysis } = require('../services/fakeProfileService');
 const {
   githubConnect,
   githubCallback,
@@ -578,6 +579,7 @@ router.post('/register', registerLimiter, checkRegistrationAvailability, async (
         country: typeof req.body.country === 'string' ? req.body.country.trim() : null,
       });
     }
+    scheduleProfileAnalysis(user);
     const emailSent = await sendOtpEmail(normalizedEmail, otp, 10);
 
     res.status(201).json({
@@ -598,7 +600,7 @@ router.post('/register', registerLimiter, checkRegistrationAvailability, async (
 //  LOGIN
 // ════════════════════════════════════════════════════════════════
 
-router.post('/login', async (req, res) => {
+const loginHandler = (adminOnly = false) => async (req, res) => {
   try {
     const { email, password } = req.body;
     if (!email || !password)
@@ -620,6 +622,9 @@ router.post('/login', async (req, res) => {
     }
 
     if (!user) {
+      if (adminOnly) {
+        return res.status(401).json({ message: 'Invalid email or password.' });
+      }
       return res.status(404).json({
         message: 'No account found with this email. Please register first.',
       });
@@ -636,6 +641,10 @@ router.post('/login', async (req, res) => {
         },
       });
       return res.status(401).json({ message: 'Invalid email or password.' });
+    }
+
+    if (adminOnly && user.role !== 'admin') {
+      return res.status(403).json({ message: 'Admin access required.' });
     }
 
     // Unverified
@@ -684,7 +693,10 @@ router.post('/login', async (req, res) => {
     console.error('[Login]', err.message);
     res.status(500).json({ message: 'Server error.' });
   }
-});
+};
+
+router.post('/login', loginHandler());
+router.post('/admin/login', loginHandler(true));
 
 router.post('/admin/login', async (req, res) => {
   try {

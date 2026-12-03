@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 const router  = express.Router();
 
 const User = require('../models/User');
+const { scheduleProfileAnalysis } = require('../services/fakeProfileService');
 const Project = require('../models/Project');
 const Job = require('../models/Job');
 const Proposal = require('../models/proposal');
@@ -862,6 +863,7 @@ router.post('/users', ...adminGuard, async (req, res) => {
       isVerified: false,
       status:     'pending',
     });
+    scheduleProfileAnalysis(user);
     await writeAudit(req, 'user_created', { targetUserId: user._id, targetEmail: user.email, metadata: { role: user.role } });
     const { password: _, ...out } = user.toObject();
     res.status(201).json(out);

@@ -13,3 +13,14 @@ uploads/resumes/
 createAdmin.js
 private_uploads/
 
+
+.env
+.env.*
+!.env.example
+
+uploads/
+
+.env
+.env.*
+!.env.example
+uploads/
