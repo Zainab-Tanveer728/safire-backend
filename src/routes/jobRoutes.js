@@ -14,6 +14,7 @@ router.get ('/',                              c.listJobs);   // clients: own job
 
 // keep these BEFORE "/:id" so "applications" is never read as a job id
 router.get ('/inbox',                                c.inbox);
+router.get ('/scam-check',                    only('client'),     c.myScamChecks);
 router.get ('/applications/mine',                    only('freelancer'), c.myApplications);
 router.get ('/applications/:appId',                                      c.getApplication);      // client or freelancer (marks "viewed")
 router.post('/applications/:appId/messages',                             c.postMessage);         // client or freelancer

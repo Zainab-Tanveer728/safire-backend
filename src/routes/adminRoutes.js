@@ -4,6 +4,7 @@ const express = require('express');
 const router  = express.Router();
 
 const User = require('../models/User');
+const { scheduleProfileAnalysis } = require('../services/fakeProfileService');
 const { protect, restrictTo } = require('../middleware/authMiddleware');
 const adminGuard = [protect, restrictTo('admin')];
 
@@ -188,6 +189,7 @@ router.post('/users', ...adminGuard, async (req, res) => {
       role:       role || 'freelancer',
       isVerified: false,
     });
+    scheduleProfileAnalysis(user);
     const { password: _, ...out } = user.toObject();
     res.status(201).json(out);
   } catch (err) {

@@ -6,6 +6,7 @@ const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 const emailService = require("../services/emailService");
 const aiService = require("../services/aiService");
+const { scheduleProfileAnalysis } = require("../services/fakeProfileService");
 
 // ─── M11: Register Client ────────────────────────────────────────────────────
 exports.registerClient = async (req, res) => {
@@ -36,6 +37,7 @@ exports.registerClient = async (req, res) => {
 
   // Create empty client profile placeholder
   await ClientProfile.create({ userId: user._id });
+  scheduleProfileAnalysis(user);
 
   // Send OTP verification email
   const emailSent = await emailService.sendOtpEmail(user.email, otp, 10);
@@ -73,11 +75,11 @@ exports.setupCompanyProfile = async (req, res) => {
     {
       companyName: companyName?.trim(),
       jobTitle: jobTitle?.trim(),
-      website,
-      industry,
-      companySize,
-      country,
-      about,
+      website: website?.trim() || null,
+      industry: industry?.trim(),
+      ...(companySize && { companySize }),
+      country: country?.trim(),
+      about: about?.trim() || null,
       ...(logoPath && { logo: logoPath }),
       companyProfileComplete: true,
     },

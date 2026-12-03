@@ -42,6 +42,11 @@ exports.companySetupValidator = [
   body("country")
     .notEmpty().withMessage("Country is required."),
 
+  body("companySize")
+    .optional({ checkFalsy: true })
+    .isIn(["1-10", "11-50", "51-200", "201-500", "500+"])
+    .withMessage("Please select a valid company size."),
+
   body("about")
     .optional()
     .isLength({ max: 400 }).withMessage("About section must be under 400 characters."),

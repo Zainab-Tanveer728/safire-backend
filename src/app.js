@@ -83,7 +83,9 @@ app.use('/uploads/avatars', express.static(path.join(__dirname, '../uploads/avat
 app.use('/uploads/logos',   express.static(path.join(__dirname, '../uploads/logos')));
 app.use('/api/change-requests', require('./routes/changeRequestRoutes'));
 app.use('/api/disputes',        require('./routes/disputeRoutes'));
-
+app.use('/api/admin/scam', require('./routes/scamRoutes'));
+app.use('/api/admin/fake-profiles', require('./routes/fakeProfileRoutes'));   // Module 4 FE-3 (M29)
+app.use('/api/admin/trust',         require('./routes/trustScoreRoutes'));    // Module 4 FE-4 (M30)
 // after the database is connected / the server starts listening:
 require('./services/changeRequestScheduler').start();
 

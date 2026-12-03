@@ -5,7 +5,7 @@ const clientController = require("../controllers/clientController");
 const { protect } = require("../middleware/authMiddleware");
 const { validateRequest } = require("../middleware/validate");
 const { companySetupValidator } = require("../validators/clientValidator");
-const multerUpload = require("../config/multer");
+const uploadClientLogo = require("../config/clientLogoUpload");
 
 // ── Public routes (no auth required) ─────────────────────────────────────────
 
@@ -19,7 +19,7 @@ router.use(protect);
 // POST /api/client/profile/company-setup   — M12
 router.post(
   "/profile/company-setup",
-  multerUpload.single("logo"),          // logo field from FormData
+  uploadClientLogo,
   companySetupValidator,
   validateRequest,
   clientController.setupCompanyProfile
