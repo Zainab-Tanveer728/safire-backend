@@ -15,14 +15,15 @@ const badId = (req, res) => { if (!isId(req.params.id)) { res.status(400).json({
 const pct = (p) => Math.round(p * 1000) / 10;                       // 0.984 -> 98.4 (the M29 "classification score")
 const aiDown = (res, err) => res.status(502).json({ message: `The AI service could not do this: ${err.message}` });
 
-// Only high-risk profiles without an admin decision need review; lower scores are clear.
+// High-risk profiles need review; unresolved medium-risk profiles stay visible separately.
 const FILTERS = {
   open:      { riskLevel: 'high', 'review.decision': { $exists: false } },
   flagged:   { riskLevel: 'high', 'review.decision': { $exists: false } },
+  medium:    { riskLevel: 'medium', 'review.decision': { $exists: false } },
   confirmed: { 'review.decision': 'confirmed_fake' },
   cleared:   { $or: [
     { 'review.decision': 'cleared' },
-    { riskLevel: { $in: ['low', 'medium'] }, 'review.decision': { $exists: false } },
+    { riskLevel: 'low', 'review.decision': { $exists: false } },
   ] },
   all:       {},
 };
@@ -34,16 +35,14 @@ const row = (d) => ({
 
 // GET /api/admin/fake-profiles/stats
 exports.stats = wrap(async (req, res) => {
-  const [analyzed, needsReview, profilesClear] = await Promise.all([
+  const [analyzed, needsReview, mediumRisk, profilesClear] = await Promise.all([
     ProfileRiskScore.countDocuments(),
     ProfileRiskScore.countDocuments({ riskLevel: 'high', 'review.decision': { $exists: false } }),
-    ProfileRiskScore.countDocuments({
-      riskLevel: { $in: ['low', 'medium'] },
-      'review.decision': { $ne: 'confirmed_fake' },
-    }),
+    ProfileRiskScore.countDocuments({ riskLevel: 'medium', 'review.decision': { $exists: false } }),
+    ProfileRiskScore.countDocuments({ riskLevel: 'low', 'review.decision': { $ne: 'confirmed_fake' } }),
   ]);
   res.json({
-    profilesAnalyzed: analyzed, needsReview, profilesClear, analysisRun: fp.analysisState(),
+    profilesAnalyzed: analyzed, needsReview, mediumRisk, profilesClear, analysisRun: fp.analysisState(),
   });
 });
 

@@ -22,11 +22,12 @@ const schema = new Schema({
 
 schema.index({ riskLevel: 1, fakeProbability: -1 });
 
-// Only high-risk profiles need review; lower scores are clear unless an admin decided otherwise.
+// High-risk profiles need review; medium risk is monitored separately from clear profiles.
 schema.statics.statusOf = function (doc) {
   if (doc.review?.decision === 'confirmed_fake') return 'confirmed';
   if (doc.review?.decision === 'cleared') return 'cleared';
   if (doc.riskLevel === 'high') return 'flagged';
+  if (doc.riskLevel === 'medium') return 'medium';
   return 'clear';
 };
 

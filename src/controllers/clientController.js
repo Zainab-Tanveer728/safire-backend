@@ -10,44 +10,63 @@ const { scheduleProfileAnalysis } = require("../services/fakeProfileService");
 
 // ─── M11: Register Client ────────────────────────────────────────────────────
 exports.registerClient = async (req, res) => {
-  const { fullName, email, password, country } = req.body;
+  try {
+    const fullName = typeof req.body.fullName === "string"
+      ? req.body.fullName
+      : req.body.name;
+    const email = typeof req.body.email === "string" ? req.body.email : "";
+    const password = typeof req.body.password === "string" ? req.body.password : "";
+    const country = typeof req.body.country === "string" ? req.body.country : "";
+    const normalizedName = fullName?.trim();
+    const normalizedEmail = email.trim().toLowerCase();
 
-  // Check for duplicate email
-  const existing = await User.findOne({ email: email.toLowerCase() });
-  if (existing) {
-    return apiResponse(res, 409, "An account with this email already exists.");
+    // Check for duplicate email
+    const existing = await User.findOne({ email: normalizedEmail });
+    if (existing) {
+      return apiResponse(res, 409, "An account with this email already exists.");
+    }
+
+    // Hash password
+    const hashedPassword = await bcrypt.hash(password, 12);
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpExpiry = new Date(Date.now() + 10 * 60 * 1000);
+
+    // Create user record
+    const user = await User.create({
+      name: normalizedName,
+      email: normalizedEmail,
+      password: hashedPassword,
+      role: "client",
+      status: "pending",
+      otp,
+      otpExpiry,
+      onboarding: { workflowStarted: true },
+    });
+
+    try {
+      // Create empty client profile placeholder
+      await ClientProfile.create({ userId: user._id, country });
+    } catch (profileError) {
+      await User.findByIdAndDelete(user._id);
+      throw profileError;
+    }
+    scheduleProfileAnalysis(user);
+
+    // Send OTP verification email
+    const emailSent = await emailService.sendOtpEmail(user.email, otp, 10);
+
+    return apiResponse(res, 201, "Account created. Please verify your email.", {
+      userId: user._id,
+      email: user.email,
+      emailSent,
+    });
+  } catch (error) {
+    console.error("[RegisterClient]", error.message);
+    if (error?.code === 11000) {
+      return apiResponse(res, 409, "An account with this email already exists.");
+    }
+    return apiResponse(res, 500, "Registration could not be completed. Please try again.");
   }
-
-  // Hash password
-  const hashedPassword = await bcrypt.hash(password, 12);
-  const otp = crypto.randomInt(100000, 1000000).toString();
-  const otpExpiry = new Date(Date.now() + 10 * 60 * 1000);
-
-  // Create user record
-  const user = await User.create({
-    name: fullName.trim(),
-    email: email.toLowerCase(),
-    password: hashedPassword,
-    country,
-    role: "client",
-    status: "pending",
-    otp,
-    otpExpiry,
-    onboarding: { workflowStarted: true },
-  });
-
-  // Create empty client profile placeholder
-  await ClientProfile.create({ userId: user._id });
-  scheduleProfileAnalysis(user);
-
-  // Send OTP verification email
-  const emailSent = await emailService.sendOtpEmail(user.email, otp, 10);
-
-  return apiResponse(res, 201, "Account created. Please verify your email.", {
-    userId: user._id,
-    email: user.email,
-    emailSent,
-  });
 };
 
 // ─── M12: Company Profile Setup ──────────────────────────────────────────────

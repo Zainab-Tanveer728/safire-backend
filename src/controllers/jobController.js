@@ -16,6 +16,7 @@ const { notify, notifyAdmins } = require('../services/notificationService');
 const { recordBehaviorActivity } = require('../services/behaviorActivityService');
 const { scanJobPost } = require('../services/aiScamService');
 const { ratingSummaries } = require('./reviewController');
+const { extractPublicResumeWork } = require('../utils/publicResumeWork');
 
 const PERSON = 'name avatarUrl headline location trustScore.overall';
 // A client's trust score. Same maths as the client dashboard, so the number a freelancer sees on a job
@@ -687,7 +688,7 @@ async function ownApplication(req, res) {
 exports.freelancerProfile = wrap(async (req, res) => {
   if (!isId(req.params.id)) return res.status(400).json({ message: 'Invalid id.' });
   const u = await User.findOne({ _id: req.params.id, role: 'freelancer', status: { $nin: ['suspended', 'removed'] } })
-    .select('name avatarUrl isVerified headline bio location trustScore.overall skills.name skills.verified portfolio githubUrl linkedinUrl websiteUrl githubStats.publicRepos githubStats.topLanguages createdAt').lean();
+    .select('name avatarUrl isVerified headline bio location trustScore.overall skills.name skills.verified portfolio githubUrl githubUsername linkedinUrl websiteUrl resumeText githubStats.publicRepos githubStats.topLanguages createdAt').lean();
   if (!u) return res.status(404).json({ message: 'Freelancer not found.' });
   const [completed, active] = await Promise.all([
     Project.countDocuments({ freelancer: u._id, status: 'completed' }),
@@ -699,6 +700,8 @@ exports.freelancerProfile = wrap(async (req, res) => {
     trustScore: u.trustScore?.overall ?? 0, memberSince: u.createdAt,
     skills: (u.skills || []).map((s) => ({ name: s.name, verified: !!s.verified })),
     portfolio: (u.portfolio || []).map((p) => ({ title: p.title, description: p.description, url: p.url, techStack: p.techStack })),
+    resumeWork: extractPublicResumeWork(u.resumeText),
+    githubUsername: u.githubUsername,
     links: { github: u.githubUrl, linkedin: u.linkedinUrl, website: u.websiteUrl },
     githubStats: u.githubStats && { publicRepos: u.githubStats.publicRepos, topLanguages: u.githubStats.topLanguages },
     completedProjects: completed, activeProjects: active,
@@ -715,7 +718,7 @@ exports.directory = wrap(async (req, res) => {
   if (and.length) filter.$and = and;
 
   const rows = await User.find(filter).select('name avatarUrl headline bio location trustScore.overall skills.name')
-    .sort({ 'trustScore.overall': -1, name: 1 }).limit(60).lean();
+    .sort({ 'trustScore.overall': -1, name: 1 }).lean();
   const ratings = await ratingSummaries(rows.map((u) => u._id), 'freelancer');
   res.json({ freelancers: rows.map((u) => ({
     rating: ratings[String(u._id)] || { avg: 0, count: 0 }, _id: u._id, name: u.name, avatarUrl: u.avatarUrl, headline: u.headline, location: u.location,

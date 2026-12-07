@@ -27,7 +27,7 @@ exports.stats = wrap(async (req, res) => {
   res.json({ scanned: risk.low + risk.medium + risk.high, risk, underReview, removed, failedScans });
 });
 
-// GET /api/admin/scam/queue?status=under_review|removed|open   (default under_review), highest risk first
+// GET /api/admin/scam/queue?status=under_review|removed|open   (default under_review), newest first
 exports.queue = wrap(async (req, res) => {
   const status = ['under_review', 'removed', 'open'].includes(req.query.status) ? req.query.status : 'under_review';
   const jobs = await Job.find({ status }).select('+scamScan').sort({ createdAt: -1 }).limit(100)
@@ -41,7 +41,7 @@ exports.queue = wrap(async (req, res) => {
       riskReason: j.scamScan.riskReason, signals: Object.keys(j.scamScan.signalCounts || {}).length,
       review: j.scamScan.review,
     } : null,
-  })).sort((a, b) => (b.scan?.riskScore ?? -1) - (a.scan?.riskScore ?? -1));
+  }));
   res.json({ jobs: items });
 });
 

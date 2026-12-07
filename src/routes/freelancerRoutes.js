@@ -20,6 +20,7 @@ const {
 
 const {
   enhanceResume,
+  getResumeVersions,
   scoreResume,
   applyResumeVersion,
 } = require('../controllers/resumeEnhancerController');
@@ -81,8 +82,10 @@ router.post('/skill-gap',       protect, restrictTo('freelancer'), requirePlatfo
 // FR2.2 — Resume enhancement (controllers/resumeEnhancerController.js, uses the Python AI service)
 // POST /api/freelancer/enhance-resume                 file upload OR pasted text -> scores + suggested edits
 // POST /api/freelancer/resume/score                   re-analyse the current text (fast, no language model)
+// GET  /api/freelancer/resume/versions               list saved versions for the current freelancer
 // POST /api/freelancer/resume/versions/:id/apply      save what the freelancer kept (and optionally make it active)
 router.post('/enhance-resume', protect, restrictTo('freelancer'), requirePlatformFeature('resumeEnhancer'), resumeUpload, enhanceResume);
+router.get('/resume/versions', protect, restrictTo('freelancer'), requirePlatformFeature('resumeEnhancer'), getResumeVersions);
 router.post('/resume/score',   protect, restrictTo('freelancer'), requirePlatformFeature('resumeEnhancer'), scoreResume);
 router.post('/resume/versions/:id/apply', protect, restrictTo('freelancer'), requirePlatformFeature('resumeEnhancer'), applyResumeVersion);
 
