@@ -109,22 +109,22 @@ router.get('/dashboard/activity', ...adminGuard, async (req, res) => {
     const recentActivity = [
       ...recentUsers.map((user) => ({
         type: 'user',
-        label: 'New account',
-        message: `${user.name || user.email} joined as ${user.role}.`,
+        label: user.name || user.email || 'New account',
+        message: `New ${user.role || 'user'} account${user.email ? ` · ${user.email}` : ''}.`,
         status: user.status,
         at: user.createdAt,
       })),
       ...recentProjects.map((project) => ({
         type: 'project',
-        label: 'Project update',
-        message: `${project.title}: ${project.status}.`,
+        label: project.title || 'Project update',
+        message: `${project.status || 'Updated'} · Client: ${project.client?.name || 'not available'} · Freelancer: ${project.freelancer?.name || 'not available'}.`,
         status: project.status,
         at: project.updatedAt || project.createdAt,
       })),
       ...recentJobs.map((job) => ({
         type: 'job',
-        label: 'Job update',
-        message: `${job.title}: ${job.status}.`,
+        label: job.title || 'Job update',
+        message: `${job.status || 'Updated'} · Posted by ${job.client?.name || 'client name not available'}.`,
         status: job.status,
         at: job.updatedAt || job.createdAt,
       })),

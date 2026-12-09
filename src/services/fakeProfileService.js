@@ -5,6 +5,7 @@ const ProfileRiskScore = require('../models/ProfileRiskScore');
 const ai = require('./aiProfileTrustService');
 const sig = require('./moduleFourSignals');
 const { createRunner } = require('./backgroundRun');
+const { notifyAdmins } = require('./notificationService');
 
 const USER_FILTER = { role: { $in: ['freelancer', 'client'] }, status: { $ne: 'removed' } };
 const analysisRun = createRunner();
@@ -13,11 +14,20 @@ const analysisRun = createRunner();
 async function analyzeUser(user) {
   const features = sig.buildProfileFeatures(user, await sig.getActivity(user));
   const r = await ai.analyzeProfile(user._id, features);
-  return ProfileRiskScore.findOneAndUpdate(
+  const previous = await ProfileRiskScore.findOne({ user: user._id }).select('riskLevel review.decision').lean();
+  const score = await ProfileRiskScore.findOneAndUpdate(
     { user: user._id },
     { $set: { fakeProbability: r.fakeProbability, riskLevel: r.riskLevel, isFlagged: r.isFlagged,
       recommendedAction: r.recommendedAction, redFlags: r.redFlags, features, analyzedAt: new Date() } },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
+
+  if (r.riskLevel === 'high' && previous?.riskLevel !== 'high' && !previous?.review?.decision) {
+    await notifyAdmins({
+      type: 'admin_review_needed',
+      data: { kind: 'profile', summary: `${user.name || 'A profile'} has a high fake-profile risk score and needs review.` },
+    });
+  }
+  return score;
 }
 
 // "Run Analysis" (M29): scores every user, in the background.

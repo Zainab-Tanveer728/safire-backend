@@ -506,6 +506,13 @@ const otpLimiter = rateLimit({
   message:  { message: 'Too many attempts. Try again later.' },
 });
 
+function normalizeClientRegistrationPayload(req, res, next) {
+  if (typeof req.body?.name === 'string' && typeof req.body.fullName !== 'string') {
+    req.body.fullName = req.body.name;
+  }
+  next();
+}
+
 router.post('/check-email', async (req, res) => {
   try {
     const { email } = req.body;
@@ -517,11 +524,12 @@ router.post('/check-email', async (req, res) => {
   }
 });
 
-router.post('/register/client', registerLimiter, checkRegistrationAvailability, registerClientValidator, validateRequest, registerClient);
+router.post('/register/client', registerLimiter, checkRegistrationAvailability, normalizeClientRegistrationPayload, registerClientValidator, validateRequest, registerClient);
 
 router.post('/register', registerLimiter, checkRegistrationAvailability, async (req, res) => {
   try {
-    const { name, email, password, role } = req.body;
+    const { email, password, role } = req.body;
+    const name = typeof req.body.name === 'string' ? req.body.name : req.body.fullName;
     const normalizedName = typeof name === 'string' ? name.trim() : '';
     const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (!normalizedName || !normalizedEmail || !password || !role)

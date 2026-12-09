@@ -16,6 +16,10 @@
     "test:auth": "jest --runInBand tests/authLogin.test.js",
     "moderation:lexicon:validate": "node scripts/validate-content-moderation-terms.js"
   },
+  "jest": {
+    "testEnvironment": "node",
+    "testMatch": ["**/tests/jest/**/*.test.js"]
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Zainab-Tanveer728/safire-backend.git"

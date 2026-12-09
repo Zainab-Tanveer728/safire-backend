@@ -89,7 +89,7 @@ const NOTIFICATION_CATALOG = {
     build: (d, c) => ({
       title: 'Employment confirmed',
       message: `${d.companyName || 'Your employer'} confirmed your employment. Your trust score has been updated.`,
-      link: LINKS.profile(c.role),
+      link: LINKS.employerVerification(),
     }),
   }),
 
@@ -98,7 +98,7 @@ const NOTIFICATION_CATALOG = {
     build: (d, c) => ({
       title: 'Employment could not be verified',
       message: `${d.companyName || 'Your employer'} did not confirm your employment history.`,
-      link: LINKS.profile(c.role),
+      link: LINKS.employerVerification(),
     }),
   }),
 
@@ -880,7 +880,11 @@ const NOTIFICATION_CATALOG = {
     build: (d) => ({
       title: 'New item needs review',
       message: d.summary || `A ${String(d.kind || 'item').replace(/_/g, ' ')} is waiting for admin review.`,
-      link: d.kind === 'dispute' ? LINKS.admin.disputes : LINKS.admin.moderation,
+      link: d.kind === 'dispute'
+        ? LINKS.admin.disputes
+        : d.kind === 'profile'
+          ? '/admin/fake-profiles'
+          : LINKS.admin.moderation,
       actionLabel: 'Open queue',
     }),
   }),

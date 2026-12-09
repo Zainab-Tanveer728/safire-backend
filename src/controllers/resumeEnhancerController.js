@@ -71,6 +71,25 @@ function shapeKeywords(k) {
   };
 }
 
+// ── GET /api/freelancer/resume/versions ──────────────────────────────────────
+exports.getResumeVersions = async (req, res) => {
+  try {
+    const versions = await ResumeVersion.find({
+      freelancer: req.user._id,
+      finalText: { $exists: true, $ne: '' },
+    })
+      .select('sourceType fileName targetRoles scores finalText activated createdAt updatedAt')
+      .sort({ updatedAt: -1 })
+      .limit(20)
+      .lean();
+
+    res.json({ success: true, versions });
+  } catch (err) {
+    console.error('Get resume versions error:', err.message);
+    res.status(500).json({ message: 'Could not load your saved resume versions.' });
+  }
+};
+
 // AI service answered 422 (input problem the user can fix) or is down
 function sendAiError(res, err, what) {
   if (err.status === 422) {
@@ -218,6 +237,10 @@ exports.applyResumeVersion = async (req, res) => {
 
     if (setAsActive) {
       await User.findByIdAndUpdate(req.user._id, { $set: { resumeText: finalText } });
+      await ResumeVersion.updateMany(
+        { freelancer: req.user._id, _id: { $ne: version._id }, activated: true },
+        { $set: { activated: false } },
+      );
       version.activated = true;
     }
     await version.save();
