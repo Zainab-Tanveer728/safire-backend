@@ -12,13 +12,31 @@ const Job            = require('../models/Job');
 const JobApplication = require('../models/JobApplication');
 const Project        = require('../models/Project');
 const User           = require('../models/User');
+const Notification   = require('../models/notification');
 const { notify, notifyAdmins } = require('../services/notificationService');
 const { recordBehaviorActivity } = require('../services/behaviorActivityService');
 const { scanJobPost } = require('../services/aiScamService');
 const { ratingSummaries } = require('./reviewController');
 const { moderateContent, respondToModeration } = require('../services/contentModerationService');
+const {
+  validateJobDescription, validatePublishedBudget, validatePublishedJobDates,
+} = require('../utils/jobPostValidation');
+const {
+  getConversationState, messagesForProjectStart, SHORTLISTED_SYSTEM_MESSAGE, PROJECT_STARTED_SYSTEM_MESSAGE,
+} = require('../utils/applicationConversation');
+const { skillEntries, skillName, canonicalSkill, matchJobSkills } = require('../utils/skillMatching');
 
 const PERSON = 'name avatarUrl headline location trustScore.overall';
+function deadlineHasPassed(value) {
+  if (!value) return false;
+  const deadline = new Date(value);
+  if (Number.isNaN(deadline.getTime())) return false;
+  deadline.setHours(0, 0, 0, 0);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return deadline < today;
+}
+
 // A client's trust score. Same maths as the client dashboard, so the number a freelancer sees on a job
 // is the number the client sees on their own dashboard.
 const CLIENT_FIELDS = 'name avatarUrl isVerified company.companyName company.industry company.companySize company.country company.location company.website company.description';
@@ -68,14 +86,23 @@ function readJobForm(b, { draft }) {
     if (description.length < 20)  return { error: 'Please describe the job (at least 20 characters).' };
     if (!skills.length)           return { error: 'Add at least one required skill.' };
     if (!EXPERIENCE.includes(b.experienceLevel)) return { error: 'Please choose the experience level you need.' };
+    const descriptionError = validateJobDescription(description);
+    if (descriptionError) return { error: descriptionError };
   }
   const min = num(b.budgetMin), max = num(b.budgetMax);
   if ([min, max].some((x) => x !== undefined && (Number.isNaN(x) || x < 0))) return { error: 'Budget must be a positive number.' };
   if (min !== undefined && max !== undefined && min > max) return { error: 'Minimum budget cannot be higher than maximum.' };
+  if (!draft) {
+    const budgetError = validatePublishedBudget(min, max);
+    if (budgetError) return { error: budgetError };
+  }
   const startDate = b.startDate ? new Date(b.startDate) : undefined;
   const deadline = b.deadline ? new Date(b.deadline) : undefined;
   if ((startDate && Number.isNaN(startDate.getTime())) || (deadline && Number.isNaN(deadline.getTime()))) return { error: 'A date is not valid.' };
-  if (startDate && deadline && deadline < startDate) return { error: 'The end date must be after the start date.' };
+  if (!draft) {
+    const dateError = validatePublishedJobDates(startDate, deadline);
+    if (dateError) return { error: dateError };
+  }
   const rawQ = Array.isArray(b.screeningQuestions) ? b.screeningQuestions : [];
   const screeningQuestions = rawQ.map((q) => clean(typeof q === 'string' ? q : q?.question)).filter(Boolean).slice(0, 5)
     .map((question) => ({ question: question.slice(0, 300) }));
@@ -113,7 +140,7 @@ async function announceScreening(job, check) {
   }
   await notify(job.client, { type: 'job_post_held', data: { jobTitle: job.title, jobId: job._id } });
   const how = check.failed ? 'the AI scan was unavailable' : `${check.scamScan.riskLevel} risk`;
-  await notifyAdmins({ type: 'admin_review_needed', data: { kind: 'job_post', summary: `"${job.title}" was held for review (${how}).` } });
+  await notifyAdmins({ type: 'admin_review_needed', data: { kind: 'job_post', jobId: job._id, summary: `"${job.title}" was held for review (${how}).` } });
 }
 
 // What the client is told. No scores or phrases are shown, so a scammer cannot tune a post to slip past the check.
@@ -158,11 +185,15 @@ exports.createJob = wrap(async (req, res) => {
   res.status(201).json(screeningReply(job, check));
 });
 
-// PUT /api/jobs/:id   (owner)  edit a draft; body.publish = true also publishes it (and runs the scam check)
+// PUT /api/jobs/:id   (owner)  edit drafts or active posts; published edits are rescanned
 exports.updateJob = wrap(async (req, res) => {
   const job = await ownJob(req, res); if (!job) return;
-  if (job.status !== 'draft') return res.status(409).json({ message: 'Only a draft can be edited.' });
+  if (!['draft', 'open', 'under_review'].includes(job.status))
+    return res.status(409).json({ message: 'Only drafts, open jobs, and jobs under review can be edited.' });
   const publish = req.body?.publish === true || req.body?.publish === 'true';
+  if (job.status !== 'draft' && !publish)
+    return res.status(400).json({ message: 'Published job changes must be submitted and safety-checked.' });
+  const wasDraft = job.status === 'draft';
   const { error, data } = readJobForm(req.body || {}, { draft: !publish });
   if (error) return res.status(400).json({ message: error });
   for (const text of [data.title, data.description]) {
@@ -181,13 +212,15 @@ exports.updateJob = wrap(async (req, res) => {
   job.status = check.status;
   job.scamScan = check.scamScan;
   await job.save();
-  await recordBehaviorActivity({
-  userId: req.user._id,
-  userRole: req.user.role,
-  eventType: 'JOB_CREATED',
-  targetId: job._id,
-  content: `${job.title}\n${job.description}`,
-}).catch((err) => console.error('[Behavior activity]', err.message));
+  if (wasDraft) {
+    await recordBehaviorActivity({
+      userId: req.user._id,
+      userRole: req.user.role,
+      eventType: 'JOB_CREATED',
+      targetId: job._id,
+      content: `${job.title}\n${job.description}`,
+    }).catch((err) => console.error('[Behavior activity]', err.message));
+  }
   await announceScreening(job, check);
   res.json(screeningReply(job, check));
 });
@@ -197,7 +230,11 @@ exports.myScamChecks = wrap(async (req, res) => {
   const jobs = await Job.find({ client: req.user._id, status: { $ne: 'draft' } })
     .select('title status createdAt +scamScan')
     .sort({ createdAt: -1 }).limit(100).lean();
-  res.json({ jobs: jobs.map((job) => ({
+  res.json({ jobs: jobs.map(clientSafetySummary) });
+});
+
+function clientSafetySummary(job) {
+  return {
     _id: job._id,
     title: job.title,
     status: job.status,
@@ -205,7 +242,25 @@ exports.myScamChecks = wrap(async (req, res) => {
     scanStatus: job.scamScan?.status || 'not_scanned',
     scannedAt: job.scamScan?.scannedAt || null,
     reviewDecision: job.scamScan?.review?.decision || null,
-  })) });
+  };
+}
+
+// GET /api/jobs/scam-check/:id   (client)  one of the client's safe status summaries
+exports.myScamCheck = wrap(async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ message: 'Invalid job id.' });
+  const job = await Job.findOne({
+    _id: req.params.id,
+    client: req.user._id,
+    status: { $ne: 'draft' },
+  }).select('title description skills status createdAt deadline +scamScan').lean();
+  if (!job) return res.status(404).json({ message: 'Job safety check not found.' });
+  res.json({
+    job: {
+      _id: job._id, title: job.title, description: job.description, skills: job.skills,
+      status: job.status, createdAt: job.createdAt, deadline: job.deadline,
+    },
+    safety: clientSafetySummary(job),
+  });
 });
 
 // DELETE /api/jobs/:id   (owner)  drafts only
@@ -226,8 +281,9 @@ exports.deleteDraft = wrap(async (req, res) => {
 //  client: always their own jobs.  freelancer: all open jobs (with whether they already applied).
 exports.listJobs = wrap(async (req, res) => {
   const { q, skill, status } = req.query;
+  const isFreelancer = req.user.role === 'freelancer';
   const filter = {};
-  if (req.user.role === 'client') {
+  if (!isFreelancer) {
     filter.client = req.user._id;
     if (['draft', 'open', 'under_review', 'removed', 'in_progress', 'closed'].includes(status)) filter.status = status;
   } else {
@@ -237,8 +293,42 @@ exports.listJobs = wrap(async (req, res) => {
   if (q) { const r = new RegExp(esc(q), 'i'); filter.$or = [{ title: r }, { description: r }, { skills: r }]; }
   if (skill) filter.skills = new RegExp(`^${esc(skill)}$`, 'i');
 
-  const jobs = await Job.find(filter).sort({ createdAt: -1 }).limit(100)
+  let jobs = await Job.find(filter).sort({ createdAt: -1 })
     .populate('client', CLIENT_FIELDS).lean();
+  let pagination;
+  if (isFreelancer) {
+    jobs = jobs.filter((job) => !deadlineHasPassed(job.deadline));
+    const profile = await User.findById(req.user._id).select('skills').lean();
+    const profileSkills = skillEntries(profile?.skills);
+    const hasSkills = profileSkills.some((item) => canonicalSkill(item));
+    const ranked = jobs.map((job, index) => ({
+      job,
+      index,
+      match: matchJobSkills(job.skills, profileSkills),
+    }));
+    if (hasSkills) {
+      ranked.sort((a, b) => b.match.skillMatchCount - a.match.skillMatchCount
+        || b.match.coverage - a.match.coverage
+        || new Date(b.job.createdAt || 0) - new Date(a.job.createdAt || 0)
+        || a.index - b.index);
+    }
+
+    const pageValue = Number.parseInt(req.query.page, 10);
+    const limitValue = Number.parseInt(req.query.limit, 10);
+    const page = Number.isInteger(pageValue) && pageValue > 0 ? pageValue : 1;
+    const limit = Number.isInteger(limitValue) && limitValue > 0 ? Math.min(limitValue, 100) : 20;
+    const total = ranked.length;
+    pagination = { page, limit, total, pages: Math.ceil(total / limit), hasProfileSkills: hasSkills };
+    const start = (page - 1) * limit;
+    jobs = ranked.slice(start, start + limit).map(({ job, match }) => ({
+      ...job,
+      skillMatchCount: match.skillMatchCount,
+      matchedSkills: match.matchedSkills,
+      skillRequiredCount: match.skillRequiredCount,
+    }));
+  } else {
+    jobs = jobs.slice(0, 100);
+  }
   const ids = jobs.map((j) => j._id);
 
   const counts = await JobApplication.aggregate([
@@ -250,7 +340,10 @@ exports.listJobs = wrap(async (req, res) => {
     const apps = await JobApplication.find({ job: { $in: ids }, freelancer: req.user._id }).select('job status').lean();
     mine = Object.fromEntries(apps.map((a) => [String(a.job), a.status]));
   }
-  res.json({ jobs: jobs.map((j) => ({ ...j, client: withTrust(j.client), applicationCount: countOf[String(j._id)] || 0, myApplicationStatus: mine[String(j._id)] || null })) });
+  res.json({
+    jobs: jobs.map((j) => ({ ...j, client: withTrust(j.client), applicationCount: countOf[String(j._id)] || 0, myApplicationStatus: mine[String(j._id)] || null })),
+    ...(pagination ? { pagination } : {}),
+  });
 });
 
 // GET /api/jobs/:id
@@ -374,7 +467,7 @@ exports.listApplications = wrap(async (req, res) => {
   const job = await ownJob(req, res); if (!job) return;
   await expireOffers({ job: job._id });
   const applications = await JobApplication.find({ job: job._id }).sort({ createdAt: -1 })
-    .populate('freelancer', `${PERSON} skills.name`).lean();
+    .populate('freelancer', `${PERSON} skills`).lean();
   const ids = applications.map((a) => a.freelancer?._id).filter(Boolean);
   const done = await Project.aggregate([
     { $match: { freelancer: { $in: ids }, status: 'completed' } }, { $group: { _id: '$freelancer', n: { $sum: 1 } } },
@@ -382,7 +475,7 @@ exports.listApplications = wrap(async (req, res) => {
   const doneOf = Object.fromEntries(done.map((d) => [String(d._id), d.n]));
   const ratings = await ratingSummaries(ids, 'freelancer');
   res.json({ applications: applications.map(({ messages, ...a }) => ({ ...a, messageCount: (messages || []).length, freelancer: a.freelancer && {
-    ...a.freelancer, rating: ratings[String(a.freelancer._id)] || { avg: 0, count: 0 }, skills: (a.freelancer.skills || []).map((s) => s.name).slice(0, 8), completedProjects: doneOf[String(a.freelancer._id)] || 0,
+    ...a.freelancer, rating: ratings[String(a.freelancer._id)] || { avg: 0, count: 0 }, skills: skillEntries(a.freelancer.skills).map(skillName).filter(Boolean).slice(0, 8), completedProjects: doneOf[String(a.freelancer._id)] || 0,
   } })) });
 });
 
@@ -395,8 +488,7 @@ exports.myApplications = wrap(async (req, res) => {
 });
 
 // GET /api/jobs/inbox   (client or freelancer)  ->  { conversations }
-// One list of every proposal conversation. Once the proposal is over (hired, declined, rejected...) the chat stays here
-// as READ-ONLY history (readOnly: true); when someone was hired, projectId links to the project.
+// One list of proposal and project conversations with server-computed write access.
 exports.inbox = wrap(async (req, res) => {
   const me = req.user._id;
   let apps;
@@ -410,15 +502,29 @@ exports.inbox = wrap(async (req, res) => {
   const jobBy = Object.fromEntries(jobs.map((j) => [String(j._id), j]));
   const people = await User.find({ _id: { $in: apps.flatMap((a) => [a.freelancer, jobBy[String(a.job)]?.client]).filter(Boolean) } }).select('name').lean();
   const nameBy = Object.fromEntries(people.map((u) => [String(u._id), u.name]));
-  const projects = await Project.find({ job: { $in: jobs.map((j) => j._id) } }).select('job').lean();
-  const projBy = Object.fromEntries(projects.map((p) => [String(p.job), p._id]));
+  const projects = await Project.find({ job: { $in: jobs.map((j) => j._id) } }).select('job status freelancer').lean();
+  const projectByJob = Object.fromEntries(projects.map((p) => [String(p.job), p]));
+  const unreadMessages = apps.length
+    ? await Notification.find({
+      user: me, type: 'application_message', read: false,
+      'payload.applicationId': { $in: apps.map((a) => String(a._id)) },
+    }).select('payload.applicationId').lean()
+    : [];
+  const unreadByApplication = unreadMessages.reduce((counts, item) => {
+    const appId = item.payload?.applicationId;
+    if (appId) counts[appId] = (counts[appId] || 0) + 1;
+    return counts;
+  }, {});
   const conversations = apps.map((a) => {
     const messages = a.messages || [];
     const job = jobBy[String(a.job)] || {}; const last = [...messages].reverse().find((m) => !m.system) || messages[messages.length - 1];
     const otherId = req.user.role === 'client' ? a.freelancer : job.client;
+    const conversation = getConversationState({ application: a, job, project: projectByJob[String(a.job)] });
     return { applicationId: a._id, jobId: a.job, jobTitle: job.title, status: a.status, other: { _id: otherId, name: nameBy[String(otherId)] || 'User' },
       lastMessage: last?.text, lastAt: last?.createdAt || a.updatedAt, count: messages.length,
-      readOnly: !(LIVE.includes(a.status) && job.status === 'open'), projectId: a.status === 'accepted' ? projBy[String(a.job)] : undefined };
+      readOnly: conversation.readOnly, readOnlyReason: conversation.readOnlyReason, conversationType: conversation.type,
+      conversationLabel: conversation.label, unreadCount: unreadByApplication[String(a._id)] || 0,
+      projectId: conversation.projectId || projectByJob[String(a.job)]?._id };
   }).sort((x, y) => +new Date(y.lastAt) - +new Date(x.lastAt));
   res.json({ conversations });
 });
@@ -438,7 +544,7 @@ exports.shortlist = wrap(async (req, res) => {
   const { app, job } = await ownApplication(req, res); if (!app) return;
   if (app.status !== 'pending') return res.status(409).json({ message: 'Only a pending application can be shortlisted.' });
   const moved = await JobApplication.findOneAndUpdate({ _id: app._id, status: 'pending' },
-    { $set: { status: 'shortlisted' }, $push: { messages: { system: true, text: 'You have been shortlisted for this job. You can chat here about scope, price and timing.', createdAt: new Date() } } },
+    { $set: { status: 'shortlisted' }, $push: { messages: { system: true, text: SHORTLISTED_SYSTEM_MESSAGE, createdAt: new Date() } } },
     { returnDocument: 'after' });
   if (!moved) return res.status(409).json({ message: 'Only a pending application can be shortlisted.' });
   await notify(app.freelancer, {
@@ -502,6 +608,17 @@ async function createProjectFromOffer({ job, app }) {
     throw err;
   }
   await Job.updateOne({ _id: job._id }, { $set: { project: project._id } });
+  await JobApplication.updateOne(
+    { _id: app._id },
+    { $pull: { messages: { system: true, text: SHORTLISTED_SYSTEM_MESSAGE } } },
+  );
+  await JobApplication.updateOne(
+    {
+      _id: app._id,
+      messages: { $not: { $elemMatch: { system: true, text: PROJECT_STARTED_SYSTEM_MESSAGE } } },
+    },
+    { $push: { messages: { $each: messagesForProjectStart([]), $slice: -300 } } },
+  );
 
   // everyone else is told the job was filled
   const others = await JobApplication.find({ job: job._id, freelancer: { $ne: app.freelancer }, status: { $in: ['invited', 'pending', 'shortlisted', 'offered'] } }).select('freelancer');
@@ -658,25 +775,37 @@ async function participantApplication(req, res) {
 exports.getApplication = wrap(async (req, res) => {
   const found = await participantApplication(req, res); if (!found.app) return;
   let { app } = found;
+  await Notification.updateMany(
+    { user: req.user._id, type: 'application_message', read: false, 'payload.applicationId': String(app._id) },
+    { $set: { read: true, readAt: new Date() } },
+  );
   if (found.isClient && !app.viewedAt && app.status !== 'invited') {
     app = await JobApplication.findOneAndUpdate({ _id: app._id, viewedAt: { $exists: false } }, { $set: { viewedAt: new Date() } }, { returnDocument: 'after' }) || app;
   }
-  res.json({ application: app });
+  const project = app.status === 'accepted'
+    ? await Project.findOne({ job: found.job._id }).select('status freelancer job')
+    : null;
+  const conversation = getConversationState({ application: app, job: found.job, project });
+  res.json({ application: app, conversation });
 });
 
 // POST /api/jobs/applications/:appId/messages   (either person)   body: { text }
-// Either person can write once a proposal exists (an invitation alone is not a proposal).
+// Proposal conversations stay writable while live; hired conversations follow their project's lifecycle.
 exports.postMessage = wrap(async (req, res) => {
   const found = await participantApplication(req, res); if (!found.app) return;
   const { app, job, isClient } = found;
-  if (!LIVE.includes(app.status)) return res.status(409).json({ message: app.status === 'invited' ? 'You can chat after the freelancer sends a proposal.' : 'This conversation is closed.' });
-  if (job.status !== 'open') return res.status(409).json({ message: 'This job is not open any more.' });
+  const project = app.status === 'accepted'
+    ? await Project.findOne({ job: job._id }).select('status freelancer job')
+    : null;
+  const conversation = getConversationState({ application: app, job, project });
+  if (conversation.readOnly) return res.status(409).json({ message: conversation.readOnlyReason });
   const text = String(req.body?.text || '').trim();
   if (!text) return res.status(400).json({ message: 'Write a message first.' });
   // either side may write once a proposal exists; a small rate limit stops floods
   const since = Date.now() - 60 * 1000;
   const recent = (app.messages || []).filter((m) => !m.system && String(m.sender) === String(req.user._id) && +new Date(m.createdAt) > since).length;
   if (recent >= MSG_LIMIT) return res.status(429).json({ message: 'You are sending messages too fast. Please wait a moment.' });
+  const statusFilter = conversation.type === 'project' ? 'accepted' : { $in: LIVE };
   const moderation = await moderateContent({
     userId: req.user._id,
     sourceType: 'chat_message',
@@ -684,10 +813,10 @@ exports.postMessage = wrap(async (req, res) => {
     text,
   });
   if (respondToModeration(res, moderation)) return;
-  const updated = await JobApplication.findOneAndUpdate({ _id: app._id, status: { $in: LIVE } },
+  const updated = await JobApplication.findOneAndUpdate({ _id: app._id, status: statusFilter },
     { $push: { messages: { $each: [{ sender: req.user._id, text: text.slice(0, 2000), createdAt: new Date() }], $slice: -300 } } },
     { returnDocument: 'after' });
-  if (!updated) return res.status(409).json({ message: 'This conversation is closed.' });
+  if (!updated) return res.status(409).json({ message: conversation.readOnlyReason || 'This conversation is no longer available.' });
   await recordBehaviorActivity({
     userId: req.user._id,
     userRole: req.user.role,
@@ -702,7 +831,7 @@ exports.postMessage = wrap(async (req, res) => {
     link: `/${isClient ? 'freelancer' : 'client'}/inbox?applicationId=${app._id}`,
     payload: { applicationId: String(app._id), jobId: String(job._id) },
   });
-  res.status(201).json({ application: updated });
+  res.status(201).json({ application: updated, conversation });
 });
 
 async function ownApplication(req, res) {

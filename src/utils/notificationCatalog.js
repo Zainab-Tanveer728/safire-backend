@@ -876,17 +876,22 @@ const NOTIFICATION_CATALOG = {
 
   admin_review_needed: T('admin', 'warning', 'Item needs admin review', {
     audience: 'all admins', when: 'New item in a review queue (held post, stalled change, duplicate profile, high-risk profile, dispute)',
-    data: 'kind (job_post | profile | duplicate_profile | change_request | dispute), summary?',
-    build: (d) => ({
-      title: 'New item needs review',
-      message: d.summary || `A ${String(d.kind || 'item').replace(/_/g, ' ')} is waiting for admin review.`,
-      link: d.kind === 'dispute'
-        ? LINKS.admin.disputes
-        : d.kind === 'profile'
-          ? '/admin/fake-profiles'
-          : LINKS.admin.moderation,
-      actionLabel: 'Open queue',
-    }),
+    data: 'kind (job_post | profile | duplicate_profile | behavior | change_request | dispute), jobId?, userId?, summary?',
+    build: (d) => {
+      let link = LINKS.admin.moderation;
+      if (d.kind === 'dispute') link = LINKS.admin.disputes;
+      else if (d.kind === 'job_post') link = d.jobId ? `/admin/moderation/jobs/${d.jobId}` : LINKS.admin.moderation;
+      else if (d.kind === 'profile' || d.kind === 'duplicate_profile')
+        link = d.userId ? `/admin/fake-profiles/${d.userId}` : '/admin/fake-profiles';
+      else if (d.kind === 'behavior') link = d.userId ? `/admin/users/${d.userId}` : LINKS.admin.moderation;
+
+      return {
+        title: 'New item needs review',
+        message: d.summary || `A ${String(d.kind || 'item').replace(/_/g, ' ')} is waiting for admin review.`,
+        link,
+        actionLabel: 'Open queue',
+      };
+    },
   }),
 
   admin_task_completed: T('admin', 'info', 'Admin task finished', {

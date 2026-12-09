@@ -103,9 +103,9 @@ async function assessUserBehavior(userId, retryAnalysisId = null, retryAttempt =
       type: 'admin_review_needed',
       title: 'Unusual account activity needs review',
       message: `A ${userRole} account was flagged for unusual activity. This is a review signal, not a finding of wrongdoing.`,
-      link: '/admin/moderation',
       data: {
         kind: 'behavior',
+        userId,
         summary: `Review unusual activity for ${userRole} account ${userId}.`,
         analysisId: String(analysis._id),
       },

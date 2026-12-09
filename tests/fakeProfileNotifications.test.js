@@ -43,6 +43,7 @@ test('notifies admins once when a profile first reaches high risk', async (t) =>
   await analyzeUser(user);
   assert.equal(sentNotifications.length, 1);
   assert.equal(sentNotifications[0].data.kind, 'profile');
+  assert.equal(sentNotifications[0].data.userId, user._id);
   assert.match(sentNotifications[0].data.summary, /Example Client/);
 
   existing = { riskLevel: 'high' };
