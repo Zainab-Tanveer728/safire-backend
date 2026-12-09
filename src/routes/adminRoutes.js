@@ -884,6 +884,8 @@ router.put('/users/:userId/suspend', ...adminGuard, validObjectId('userId', 'use
     user.isActive = false;
     user.isSuspended = true;
     user.suspendReason = reason;
+    user.suspendedUntil = undefined;
+    user.suspensionSource = 'admin';
     await user.save();
     await writeAudit(req, 'user_suspended', { targetUserId: user._id, targetEmail: user.email, reason });
     await notify(user._id, { type: 'account_suspended', data: { reason }, email: true });
@@ -899,6 +901,8 @@ router.put('/users/:userId/unsuspend', ...adminGuard, validObjectId('userId', 'u
     user.isActive = true;
     user.isSuspended = false;
     user.suspendReason = '';
+    user.suspendedUntil = undefined;
+    user.suspensionSource = undefined;
     await user.save();
     await writeAudit(req, 'user_reactivated', { targetUserId: user._id, targetEmail: user.email });
     await notify(user._id, { type: 'account_reinstated', data: {}, email: true });
@@ -934,6 +938,8 @@ router.delete('/users/:userId', ...adminGuard, validObjectId('userId', 'user'), 
     user.isActive = false;
     user.isSuspended = false;
     user.suspendReason = reason;
+    user.suspendedUntil = undefined;
+    user.suspensionSource = undefined;
     await user.save();
     await writeAudit(req, 'user_removed', { targetUserId: user._id, targetEmail: user.email, reason });
     await notify(user._id, { type: 'account_removed', data: { reason }, email: true });

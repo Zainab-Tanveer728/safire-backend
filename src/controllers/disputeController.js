@@ -9,6 +9,7 @@ const ExtractedRequirement = require('../models/ExtractedRequirement');
 const User                 = require('../models/User');
 const { notify } = require('../services/notificationService');
 const AdminAuditLog = require('../models/AdminAuditLog');
+const { moderateContent, respondToModeration } = require('../services/contentModerationService');
 
 const clean       = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const otherParty  = (party) => (party === 'client' ? 'freelancer' : 'client');
@@ -63,6 +64,13 @@ exports.raise = async (req, res) => {
     const reason = clean(req.body.reason);
     if (reason.length < 10 || reason.length > 1000)
       return res.status(400).json({ message: 'Please explain the problem in 10 to 1000 characters.' });
+    const moderation = await moderateContent({
+      userId: req.user._id,
+      sourceType: 'dispute_reason',
+      sourceId: requirement._id,
+      text: reason,
+    });
+    if (respondToModeration(res, moderation)) return;
 
     if (await Dispute.findOne({ requirement: requirement._id, status: 'open' }))
       return res.status(409).json({ message: 'There is already an open dispute for this requirement.' });

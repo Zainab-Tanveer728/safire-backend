@@ -16,6 +16,7 @@ const { notify, notifyAdmins } = require('../services/notificationService');
 const { recordBehaviorActivity } = require('../services/behaviorActivityService');
 const { scanJobPost } = require('../services/aiScamService');
 const { ratingSummaries } = require('./reviewController');
+const { moderateContent, respondToModeration } = require('../services/contentModerationService');
 
 const PERSON = 'name avatarUrl headline location trustScore.overall';
 // A client's trust score. Same maths as the client dashboard, so the number a freelancer sees on a job
@@ -132,6 +133,14 @@ exports.createJob = wrap(async (req, res) => {
   const draft = req.body?.draft === true || req.body?.draft === 'true';
   const { error, data } = readJobForm(req.body || {}, { draft });
   if (error) return res.status(400).json({ message: error });
+  for (const text of [data.title, data.description]) {
+    const moderation = await moderateContent({
+      userId: req.user._id,
+      sourceType: 'job_post',
+      text,
+    });
+    if (respondToModeration(res, moderation)) return;
+  }
   if (draft) {
     const job = await Job.create({ ...data, client: req.user._id, status: 'draft' });
     return res.status(201).json({ job });
@@ -156,6 +165,15 @@ exports.updateJob = wrap(async (req, res) => {
   const publish = req.body?.publish === true || req.body?.publish === 'true';
   const { error, data } = readJobForm(req.body || {}, { draft: !publish });
   if (error) return res.status(400).json({ message: error });
+  for (const text of [data.title, data.description]) {
+    const moderation = await moderateContent({
+      userId: req.user._id,
+      sourceType: 'job_post',
+      sourceId: job._id,
+      text,
+    });
+    if (respondToModeration(res, moderation)) return;
+  }
   Object.assign(job, data);
   if (!publish) { await job.save(); return res.json({ job }); }
 
@@ -301,6 +319,13 @@ exports.apply = wrap(async (req, res) => {
 
   const coverLetter = String(req.body?.coverLetter || '').trim();
   if (coverLetter.length < 30) return res.status(400).json({ message: 'Please write a short cover letter (at least 30 characters).' });
+  const moderation = await moderateContent({
+    userId: req.user._id,
+    sourceType: 'application_cover_letter',
+    sourceId: job._id,
+    text: coverLetter,
+  });
+  if (respondToModeration(res, moderation)) return;
   const proposedBudget = num(req.body?.proposedBudget), estimatedDays = num(req.body?.estimatedDays);
   if (proposedBudget !== undefined && (Number.isNaN(proposedBudget) || proposedBudget < 0)) return res.status(400).json({ message: 'Your price must be a positive number.' });
   if (estimatedDays !== undefined && (Number.isNaN(estimatedDays) || estimatedDays < 1)) return res.status(400).json({ message: 'Estimated days must be at least 1.' });
@@ -652,6 +677,13 @@ exports.postMessage = wrap(async (req, res) => {
   const since = Date.now() - 60 * 1000;
   const recent = (app.messages || []).filter((m) => !m.system && String(m.sender) === String(req.user._id) && +new Date(m.createdAt) > since).length;
   if (recent >= MSG_LIMIT) return res.status(429).json({ message: 'You are sending messages too fast. Please wait a moment.' });
+  const moderation = await moderateContent({
+    userId: req.user._id,
+    sourceType: 'chat_message',
+    sourceId: app._id,
+    text,
+  });
+  if (respondToModeration(res, moderation)) return;
   const updated = await JobApplication.findOneAndUpdate({ _id: app._id, status: { $in: LIVE } },
     { $push: { messages: { $each: [{ sender: req.user._id, text: text.slice(0, 2000), createdAt: new Date() }], $slice: -300 } } },
     { returnDocument: 'after' });

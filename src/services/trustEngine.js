@@ -64,7 +64,13 @@ async function recalculateUser(userOrId) {
 
   let autoSuspended = false;
   if (settings.autoSuspend && r.recommendedAction === 'auto_suspend' && user.role !== 'admin' && user.status === 'active') {
-    Object.assign(set, { status: 'suspended', isSuspended: true, suspendReason: 'Trust score fell below the auto-suspend threshold.' });
+    Object.assign(set, {
+      status: 'suspended',
+      isSuspended: true,
+      suspendReason: 'Trust score fell below the auto-suspend threshold.',
+      suspensionSource: 'system',
+      suspendedUntil: null,
+    });
     autoSuspended = true;
   }
   await User.updateOne({ _id: user._id }, { $set: set });

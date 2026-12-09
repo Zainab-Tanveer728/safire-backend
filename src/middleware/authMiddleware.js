@@ -99,46 +99,68 @@
 
 const jwt  = require('jsonwebtoken');
 const User = require('../models/User');
+const { clearExpiredSuspension } = require('../services/contentModerationService');
 
-const protect = async (req, res, next) => {
-  try {
-    const authHeader = req.headers.authorization;
-    // A token in the URL (?token=) is allowed ONLY for the GitHub connect redirect: browsers
-    // cannot send a header on a redirect, and tokens in URLs end up in logs everywhere else.
-    const allowQuery = req.originalUrl.split('?')[0].endsWith('/github/connect');
+function suspensionDetails(user) {
+  const endsAt = user.suspendedUntil ? new Date(user.suspendedUntil).toISOString() : null;
+  const moderationSuspension = user.suspensionSource === 'moderation';
+  return {
+    message: endsAt ? `Account suspended until ${endsAt}.` : 'Account suspended. Contact support.',
+    code: moderationSuspension ? 'MODERATION_SUSPENDED' : 'ADMIN_ACCOUNT_SUSPENDED',
+    suspension: {
+      source: moderationSuspension ? 'moderation' : 'admin',
+      endsAt,
+      temporary: Boolean(endsAt),
+    },
+  };
+}
 
-    const token =
-      (authHeader?.startsWith('Bearer ') ? authHeader.split(' ')[1] : null)
-      || (allowQuery ? req.query.token : null)
-      || null;
+function createProtect({ allowSuspended = false } = {}) {
+  return async (req, res, next) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const allowQuery = req.originalUrl.split('?')[0].endsWith('/github/connect');
+      const token =
+        (authHeader?.startsWith('Bearer ') ? authHeader.split(' ')[1] : null)
+        || (allowQuery ? req.query.token : null)
+        || null;
 
-    if (!token) {
-      return res.status(401).json({ message: 'No token provided. Please log in.' });
+      if (!token) {
+        return res.status(401).json({ message: 'No token provided. Please log in.' });
+      }
+
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded.purpose) {
+        return res.status(401).json({ message: 'Invalid token.' });
+      }
+
+      let user = await User.findById(decoded.userId).select('-password');
+      if (!user) {
+        return res.status(401).json({ message: 'User no longer exists.' });
+      }
+
+      user = await clearExpiredSuspension(user);
+      if (user.status === 'removed') {
+        return res.status(403).json({
+          code: 'ACCOUNT_REMOVED',
+          message: 'Your account has been removed by an administrator. Contact support if you need help.',
+          accountStatus: 'removed',
+        });
+      }
+      if ((user.isSuspended || user.status === 'suspended') && !allowSuspended) {
+        return res.status(403).json(suspensionDetails(user));
+      }
+
+      req.user = user;
+      return next();
+    } catch (err) {
+      return res.status(401).json({ message: 'Invalid or expired token.' });
     }
+  };
+}
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    // Reset-password and GitHub-state tokens carry a "purpose"; they must never work as a login.
-    if (decoded.purpose) {
-      return res.status(401).json({ message: 'Invalid token.' });
-    }
-
-    const user = await User.findById(decoded.userId).select('-password');
-    if (!user) {
-      return res.status(401).json({ message: 'User no longer exists.' });
-    }
-
-    // The login route uses status; older code used isSuspended. Check both.
-    if (user.isSuspended || user.status === 'suspended' || user.status === 'removed') {
-      return res.status(403).json({ message: 'Account suspended.' });
-    }
-
-    req.user = user; // available as req.user in all protected routes
-    next();
-  } catch (err) {
-    return res.status(401).json({ message: 'Invalid or expired token.' });
-  }
-};
+const protect = createProtect();
+const protectForModerationAppeal = createProtect({ allowSuspended: true });
 
 // Role guard - use after protect
 // Usage: router.get('/admin', protect, restrictTo('admin'), handler)
@@ -149,4 +171,4 @@ const restrictTo = (...roles) => (req, res, next) => {
   next();
 };
 
-module.exports = { protect, restrictTo };
+module.exports = { protect, protectForModerationAppeal, restrictTo };

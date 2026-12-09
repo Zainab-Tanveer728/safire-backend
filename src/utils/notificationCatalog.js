@@ -9,6 +9,13 @@ const CATEGORIES = [
 // in one place, and every notification that points to it is corrected.
 const rolePath = (role) => (role === 'client' ? 'client' : role === 'admin' ? 'admin' : 'freelancer');
 const home = (role) => `/${rolePath(role)}/dashboard`;
+const communityGuidelines = (recordId, status) => {
+  const query = new URLSearchParams();
+  if (recordId) query.set('recordId', String(recordId));
+  if (status) query.set('status', status);
+  const suffix = query.toString();
+  return `/community-guidelines${suffix ? `?${suffix}` : ''}`;
+};
 
 const LINKS = {
   home,
@@ -32,6 +39,7 @@ const LINKS = {
     pid ? `/${rolePath(role)}/project/${pid}/disputes${did ? `/${did}` : ''}` : home(role),
   feedback:      (role, pid) => (pid ? `/${rolePath(role)}/project/${pid}/feedback` : home(role)),
   notifications: (role) => `/${rolePath(role)}/notifications`,
+  communityGuidelines,
   // Admin pages (these exist):
   admin: {
     dashboard:     '/admin/dashboard',
@@ -39,6 +47,7 @@ const LINKS = {
     disputes:      '/admin/disputes',
     reports:       '/admin/reports',
     moderation:    '/admin/moderation',
+    communityModeration: '/admin/community-moderation',
     announcements: '/admin/announcements',
   },
 };
@@ -59,7 +68,7 @@ const NOTIFICATION_CATALOG = {
   account_verified: T('account', 'success', 'Account verified', {
     audience: 'the user', when: 'Email OTP verified', data: '(none)',
     // The verification EMAIL is already sent by sendVerifiedEmail, so email stays false here.
-    build: (d, c) => ({
+    build: (d) => ({
       title: 'Your account is verified',
       message: 'Your email is verified. Finish setting up your profile to get started.',
       link: c.role === 'client' ? '/onboarding/company' : '/onboarding/profile',
@@ -117,8 +126,9 @@ const NOTIFICATION_CATALOG = {
     audience: 'the suspended user', when: 'Admin suspends, or trust score falls below the auto-suspend threshold', data: 'reason?',
     build: (d) => ({
       title: 'Your account has been suspended',
-      message: `${d.reason ? `Reason: ${d.reason}. ` : ''}You can appeal this decision by contacting support.`,
-      link: '/unauthorized',
+      message: `${d.reason ? `Reason: ${d.reason}. ` : ''}${d.endsAt ? `This temporary suspension ends at ${d.endsAt}. ` : ''}You can appeal this decision by contacting support.`,
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'Community Guidelines',
     }),
   }),
 
@@ -128,7 +138,8 @@ const NOTIFICATION_CATALOG = {
     build: (d) => ({
       title: 'Your account has been removed',
       message: `${d.reason ? `Reason: ${d.reason}. ` : ''}Contact support if you want a copy of your data or have questions.`,
-      link: '/unauthorized',
+      link: LINKS.communityGuidelines(d.recordId, 'removed'),
+      actionLabel: 'Account information',
     }),
   }),
 
@@ -142,6 +153,117 @@ const NOTIFICATION_CATALOG = {
     }),
   }),
 
+  content_moderation_warning: T('account', 'warning', 'Community Guidelines warning', {
+    mandatory: true,
+    audience: 'the user', when: 'First active content moderation strike', data: 'strikeCount, recordId',
+    build: (d) => ({
+      title: 'Community Guidelines reminder',
+      message: `A recent submission was blocked for a possible Community Guidelines violation. You have ${d.strikeCount || 1} active strike(s). Please keep future content respectful.`,
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'Review decision',
+    }),
+  }),
+
+  content_moderation_final_warning: T('account', 'action_required', 'Final Community Guidelines warning', {
+    email: true, mandatory: true,
+    audience: 'the user', when: 'Second active content moderation strike', data: 'strikeCount, recordId',
+    build: (d) => ({
+      title: 'Final Community Guidelines warning',
+      message: `A recent submission was blocked and sent for admin review. You have ${d.strikeCount || 2} active strikes. Further violations may temporarily suspend your account.`,
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'Review decision',
+    }),
+  }),
+
+  content_moderation_admin_warning: T('account', 'warning', 'Community Guidelines notice', {
+    mandatory: true,
+    audience: 'the user', when: 'An admin sends a notice from the moderation queue', data: 'recordId',
+    build: (d) => ({
+      title: 'Community Guidelines notice',
+      message: 'An admin reviewed a recent content flag and sent you a reminder. This notice does not add a strike.',
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'View Guidelines',
+    }),
+  }),
+
+  content_moderation_dismissed: T('account', 'success', 'Moderation decision dismissed', {
+    mandatory: true,
+    audience: 'the user', when: 'An admin dismisses a moderation flag', data: 'recordId, strikeCount',
+    build: (d) => ({
+      title: 'Moderation decision dismissed',
+      message: `An admin dismissed a content flag. Your active strike count is now ${d.strikeCount || 0}.`,
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'View decision',
+    }),
+  }),
+
+  content_moderation_appeal_result: T('account', 'action_required', 'Appeal decision', {
+    mandatory: true,
+    audience: 'the user', when: 'An admin decides an appeal', data: 'recordId, outcome, strikeCount',
+    build: (d) => ({
+      title: d.outcome === 'overturned' ? 'Moderation decision overturned' : 'Moderation appeal reviewed',
+      message: d.outcome === 'overturned'
+        ? `An admin overturned the moderation decision. Your active strike count is now ${d.strikeCount || 0}.`
+        : 'An admin reviewed your appeal and upheld the moderation decision.',
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'View appeal',
+    }),
+  }),
+
+  content_moderation_strikes_reset: T('account', 'success', 'Moderation strikes reset', {
+    mandatory: true,
+    audience: 'the user', when: 'An admin resets a user’s active strikes', data: '(none)',
+    build: () => ({
+      title: 'Your moderation strikes were reset',
+      message: 'An admin reset the active Community Guidelines strikes on your account.',
+      link: LINKS.communityGuidelines(),
+      actionLabel: 'View Guidelines',
+    }),
+  }),
+
+  content_moderation_suspension_started: T('account', 'action_required', 'Temporary moderation suspension', {
+    email: true, mandatory: true,
+    audience: 'the user', when: 'Third active Community Guidelines strike', data: 'reason, endsAt, recordId, strikeCount',
+    build: (d) => ({
+      title: 'Temporary account suspension',
+      message: `Your account has been temporarily suspended after repeated Community Guidelines violations${d.endsAt ? ` until ${d.endsAt}` : ''}. You can appeal the related decision.`,
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'Review decision',
+    }),
+  }),
+
+  content_moderation_suspension_ended: T('account', 'success', 'Temporary suspension ended', {
+    email: true, mandatory: true,
+    audience: 'the user', when: 'A moderation suspension expires', data: 'recordId?',
+    build: (d) => ({
+      title: 'Your temporary suspension has ended',
+      message: 'Your account is active again. Please continue to follow the Community Guidelines.',
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'View Guidelines',
+    }),
+  }),
+
+  content_moderation_appeal_received: T('account', 'success', 'Appeal received', {
+    mandatory: true,
+    audience: 'the user', when: 'An appeal is submitted for a moderation decision', data: 'recordId',
+    build: (d) => ({
+      title: 'Your appeal was received',
+      message: 'An admin will review your appeal. You can check its status on the Community Guidelines page.',
+      link: LINKS.communityGuidelines(d.recordId),
+      actionLabel: 'Check appeal status',
+    }),
+  }),
+
+  moderation_review_required: T('admin', 'action_required', 'Content needs moderation review', {
+    audience: 'active admins', when: 'Severe content, repeat strikes, or an appeal requires review', data: 'recordId, severity, sourceType, appeal?',
+    build: (d) => ({
+      title: d.appeal ? 'A moderation appeal needs review' : 'Content needs moderation review',
+      message: d.appeal
+        ? 'A user appealed a content moderation decision.'
+        : `A ${d.severity || 'flagged'} content item needs review.`,
+      link: LINKS.admin.communityModeration,
+    }),
+  }),
   // ══════════ MODULE 2 — PROPOSALS, APPLICATIONS, JOB MATCHES ══════════
   proposal_received: T('proposals', 'info', 'New proposal received', {
     email: true,
@@ -795,6 +917,21 @@ function settingsList() {
 module.exports = {
   NOTIFICATION_CATALOG,
   NOTIFICATION_TYPES: Object.keys(NOTIFICATION_CATALOG),
+  MODERATION_NOTIFICATION_TYPES: [
+    'content_moderation_warning',
+    'content_moderation_final_warning',
+    'content_moderation_suspension_started',
+    'content_moderation_suspension_ended',
+    'content_moderation_appeal_received',
+    'content_moderation_appeal_result',
+    'content_moderation_admin_warning',
+    'content_moderation_dismissed',
+    'content_moderation_strikes_reset',
+    'moderation_review_required',
+    'account_suspended',
+    'account_reinstated',
+    'account_removed',
+  ],
   SEVERITIES,
   CATEGORIES,
   LINKS,

@@ -391,6 +391,7 @@ const ClientProfile = require('../models/ClientProfile');
 const { protect } = require('../middleware/authMiddleware');
 const { buildUserPayload } = require('../utils/userPayload');
 const { sendOtpEmail, sendPasswordResetEmail, sendVerifiedEmail } = require('../services/emailService');
+const { clearExpiredSuspension } = require('../services/contentModerationService');
 const { registerClient } = require('../controllers/clientController');
 const { registerClientValidator } = require('../validators/clientValidator');
 const { validateRequest } = require('../middleware/validate');
@@ -449,8 +450,12 @@ router.get('/google/callback',
   }),
   (req, res) => {
     // B5: block suspended / removed accounts
-    if (['suspended', 'removed'].includes(req.user.status)) {
-      return res.redirect(`${process.env.FRONTEND_URL}/login?error=account_blocked`);
+    if (req.user.status === 'removed') {
+      return res.redirect(`${process.env.FRONTEND_URL}/login?error=account_removed`);
+    }
+    if (req.user.status === 'suspended' || req.user.isSuspended) {
+      const error = req.user.suspensionSource === 'moderation' ? 'moderation_suspended' : 'admin_suspended';
+      return res.redirect(`${process.env.FRONTEND_URL}/login?error=${error}`);
     }
 
     const token = jwt.sign(
@@ -606,12 +611,18 @@ const loginHandler = (adminOnly = false) => async (req, res) => {
     if (!email || !password)
       return res.status(400).json({ message: 'Email and password are required.' });
 
-    const user = await User.findOne({ email: email.toLowerCase().trim() });
+    let user = await User.findOne({ email: email.toLowerCase().trim() });
 
     // Locked account
     if (user?.lockUntil && user.lockUntil > Date.now()) {
       const minutesLeft = Math.ceil((user.lockUntil - Date.now()) / 60000);
-      return res.status(423).json({ message: `Account locked. Try again in ${minutesLeft} minute(s).` });
+      const retryAfterSeconds = Math.max(1, Math.ceil((user.lockUntil - Date.now()) / 1000));
+      return res.status(423).json({
+        code: 'ACCOUNT_LOCKED',
+        message: `Account locked. Try again in ${minutesLeft} minute(s).`,
+        lockedUntil: new Date(user.lockUntil).toISOString(),
+        retryAfterSeconds,
+      });
     }
 
     // OAuth users have no password
@@ -634,13 +645,22 @@ const loginHandler = (adminOnly = false) => async (req, res) => {
     if (!(await bcrypt.compare(password, user.password))) {
       const lockExpired = user.lockUntil && user.lockUntil <= Date.now();
       const attempts    = (lockExpired ? 0 : (user.loginAttempts || 0)) + 1;
+      const lockUntil = attempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null;
       await User.updateOne({ _id: user._id }, {
         $set: {
           loginAttempts: attempts,
-          lockUntil:     attempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null,
+          lockUntil,
         },
       });
-      return res.status(401).json({ message: 'Invalid email or password.' });
+      if (lockUntil) {
+        return res.status(423).json({
+          code: 'ACCOUNT_LOCKED',
+          message: 'Account locked. Try again in 15 minute(s).',
+          lockedUntil: lockUntil.toISOString(),
+          retryAfterSeconds: 15 * 60,
+        });
+      }
+      return res.status(401).json({ code: 'INVALID_CREDENTIALS', message: 'Invalid email or password.' });
     }
 
     if (adminOnly && user.role !== 'admin') {
@@ -650,6 +670,7 @@ const loginHandler = (adminOnly = false) => async (req, res) => {
     // Unverified
     if (!user.isVerified) {
       return res.status(403).json({
+        code: 'EMAIL_VERIFICATION_REQUIRED',
         message: 'Please verify your email first.',
         userId: user._id,
         email: user.email,
@@ -657,14 +678,30 @@ const loginHandler = (adminOnly = false) => async (req, res) => {
       });
     }
 
-    // Suspended / removed
-    if (user.status === 'suspended') {
-      return res.status(403).json({ message: 'Account suspended. Contact support.' });
-    }
-    if (user.status === 'removed') {
-      return res.status(403).json({ message: 'Account no longer exists.' });
-    }
+    user = await clearExpiredSuspension(user);
 
+    // Removed accounts and suspensions have explicit, distinct response codes.
+    if (user.status === 'removed') {
+      return res.status(403).json({
+        code: 'ACCOUNT_REMOVED',
+        message: 'Your account has been removed by an administrator. Contact support if you need help.',
+        accountStatus: 'removed',
+      });
+    }
+    if (user.status === 'suspended' || user.isSuspended) {
+      const endDate = user.suspendedUntil ? new Date(user.suspendedUntil).toISOString() : null;
+      const moderationSuspension = user.suspensionSource === 'moderation';
+      return res.status(403).json({
+        message: endDate ? `Account suspended until ${endDate}.` : 'Account suspended. Contact support.',
+        code: moderationSuspension ? 'MODERATION_SUSPENDED' : 'ADMIN_ACCOUNT_SUSPENDED',
+        suspendedUntil: endDate,
+        suspension: {
+          source: moderationSuspension ? 'moderation' : 'admin',
+          endsAt: endDate,
+          temporary: Boolean(endDate),
+        },
+      });
+    }
     // Reset failed attempts
     await User.updateOne(
       { _id: user._id },

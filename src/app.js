@@ -68,6 +68,7 @@ app.use('/api/client', require('./routes/clientRoutes'));
 app.use('/api/profile', require('./routes/profileRoutes'));
 app.use('/api/ai',      require('./routes/aiRoutes'));
 app.use('/api/admin',   require('./routes/adminRoutes'));
+app.use('/api/moderation', require('./routes/contentModerationRoutes'));
 app.use('/api/freelancer', require('./routes/freelancerRoutes')); 
 app.use('/api/proposals',  require('./routes/proposalRoutes'));   // <-- MODULE 2 (wapas joda)
 app.use('/uploads',     express.static(path.join(__dirname, 'uploads')));
@@ -88,6 +89,15 @@ app.use('/api/admin/fake-profiles', require('./routes/fakeProfileRoutes'));   //
 app.use('/api/admin/trust',         require('./routes/trustScoreRoutes'));    // Module 4 FE-4 (M30)
 // after the database is connected / the server starts listening:
 require('./services/changeRequestScheduler').start();
+
+app.use((error, req, res, next) => {
+  if (error?.type === 'entity.too.large') {
+    return res.status(413).json({
+      message: 'This request is too large. Shorten each user-written text field to 20,000 characters or fewer.',
+    });
+  }
+  return next(error);
+});
 
 app.get('/', (req, res) => res.send('API is running.'));
 

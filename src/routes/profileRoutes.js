@@ -268,6 +268,7 @@ const router  = express.Router();
 const { protect } = require('../middleware/authMiddleware');
 const User        = require('../models/User');
 const { buildUserPayload } = require('../utils/userPayload');
+const { moderateContent, respondToModeration, activeStrikes } = require('../services/contentModerationService');
 const { extractResumeText, ResumeError } = require('../services/resumeParser');
 
 const {
@@ -387,6 +388,16 @@ router.put(
       if (bio?.trim().length > 500)
         return res.status(400).json({ message: 'Bio must not exceed 500 characters.' });
 
+      for (const [sourceType, text] of [['profile_headline', headline], ['profile_bio', bio]]) {
+        const moderation = await moderateContent({
+          userId: req.user._id,
+          sourceType,
+          sourceId: req.user._id,
+          text,
+        });
+        if (respondToModeration(res, moderation)) return;
+      }
+
       const updateData = {
         name:     name.trim(),
         headline: headline?.trim() || '',
@@ -431,11 +442,19 @@ router.put(
 router.get('/me', protect, async (req, res) => {
   try {
     const user = await User.findById(req.user._id).select(
-      'name email status isVerified headline location bio avatarUrl role onboarding company trustScore githubUsername githubStats resumeUrl resumeFileName skills employerVerifications'
+      'name email status suspendedUntil isVerified headline location bio avatarUrl role onboarding company trustScore githubUsername githubStats resumeUrl resumeFileName skills employerVerifications moderationStrikes'
     );
     if (!user) return res.status(404).json({ message: 'User not found.' });
 
     const data = user.toObject();
+    const activeModerationStrikes = activeStrikes(data.moderationStrikes || []);
+    data.moderationStrikeCount = activeModerationStrikes.length;
+    const decayDays = Number.parseInt(process.env.CONTENT_MODERATION_STRIKE_DECAY_DAYS, 10);
+    const strikeDecayMs = (Number.isInteger(decayDays) && decayDays > 0 ? decayDays : 90) * 24 * 60 * 60 * 1000;
+    data.oldestModerationStrikeExpiresAt = activeModerationStrikes.length
+      ? new Date(Math.min(...activeModerationStrikes.map((strike) => new Date(strike.issuedAt).getTime())) + strikeDecayMs)
+      : null;
+    delete data.moderationStrikes;
 
     // Never send employer verification tokens to the browser
     data.employerVerifications = (data.employerVerifications || []).map(
