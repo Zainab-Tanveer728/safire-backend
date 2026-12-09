@@ -24,7 +24,7 @@ async function analyzeUser(user) {
   if (r.riskLevel === 'high' && previous?.riskLevel !== 'high' && !previous?.review?.decision) {
     await notifyAdmins({
       type: 'admin_review_needed',
-      data: { kind: 'profile', summary: `${user.name || 'A profile'} has a high fake-profile risk score and needs review.` },
+      data: { kind: 'profile', userId: user._id, summary: `${user.name || 'A profile'} has a high fake-profile risk score and needs review.` },
     });
   }
   return score;

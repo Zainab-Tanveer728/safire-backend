@@ -120,7 +120,7 @@ exports.rescan = wrap(async (req, res) => {
   if (nextStatus === 'under_review' && job.status === 'open') {
     await Promise.all([
       notify(job.client?._id, { type: 'job_post_held', data: { jobTitle: job.title, jobId: job._id } }),
-      notifyAdmins({ type: 'admin_review_needed', data: { kind: 'job_post', summary: `"${job.title}" was held for review (${scan.riskLevel} risk).` } }),
+      notifyAdmins({ type: 'admin_review_needed', data: { kind: 'job_post', jobId: job._id, summary: `"${job.title}" was held for review (${scan.riskLevel} risk).` } }),
     ]);
   }
   res.json({ scan, jobStatus: updated.status });
