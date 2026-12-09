@@ -488,6 +488,16 @@ const userSchema = new mongoose.Schema(
     isActive:      { type: Boolean, default: true },
     isSuspended:   { type: Boolean, default: false },
     suspendReason: { type: String },
+    suspendedUntil: { type: Date },
+    suspensionSource: { type: String, enum: ['moderation', 'admin', 'system'] },
+    moderationStrikes: [{
+      _id: false,
+      record: { type: mongoose.Schema.Types.ObjectId, ref: 'ContentModerationRecord', required: true },
+      issuedAt: { type: Date, required: true },
+      category: { type: String, enum: ['profanity', 'harassment', 'hate', 'sexual', 'threat'], required: true },
+      severity: { type: String, enum: ['mild', 'severe'], required: true },
+    }],
+    moderationStrikeCount: { type: Number, default: 0, min: 0 },
     isAdmin:       { type: Boolean, default: false },
 
     // ── Onboarding State ─────────────────────────────────────────────────────

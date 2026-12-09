@@ -6,12 +6,15 @@
   "scripts": {
     "dev": "nodemon src/app.js",
     "start": "node src/app.js",
-    "test": "jest",
+    "test": "npm run test:behavior && npm run test:health && npm run test:dashboard-events && npm run test:moderation && npm run test:auth",
     "test:behavior": "node --test tests/behaviorDetection.test.js",
     "test:atlas": "node --test tests/adminAtlas.integration.test.js",
     "test:atlas:readonly": "node --test tests/adminAtlas.readonly.test.js",
     "test:health": "node --test tests/systemHealth.test.js",
-    "test:dashboard-events": "node --test tests/adminDashboardEvents.test.js"
+    "test:dashboard-events": "node --test tests/adminDashboardEvents.test.js",
+    "test:moderation": "jest --runInBand tests/contentModeration.test.js tests/notificationCatalog.test.js tests/contentModerationLexicon.test.js",
+    "test:auth": "jest --runInBand tests/authLogin.test.js",
+    "moderation:lexicon:validate": "node scripts/validate-content-moderation-terms.js"
   },
   "jest": {
     "testEnvironment": "node",
