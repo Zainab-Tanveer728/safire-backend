@@ -19,6 +19,7 @@ const RequirementHistory   = require('../models/RequirementHistory');
 const RequirementDocument  = require('../models/RequirementDocument');
 const Project              = require('../models/Project');
 const { notify } = require('../services/notificationService');
+const { moderateContent, respondToModeration } = require('../services/contentModerationService');
 
 const { OPEN_STATUSES } = ChangeRequest;
 const TYPES = ['functional', 'non-functional'];
@@ -98,6 +99,19 @@ exports.create = async (req, res) => {
       return res.status(400).json({ message: 'Type must be "functional" or "non-functional".' });
     if (proposedText === requirement.text && proposedType === requirement.type)
       return res.status(400).json({ message: 'The proposed change is the same as the current requirement.' });
+
+    for (const [sourceType, text] of [
+      ['change_request_proposed_text', proposedText],
+      ['change_request_reason', reason],
+    ]) {
+      const moderation = await moderateContent({
+        userId: req.user._id,
+        sourceType,
+        sourceId: requirement._id,
+        text,
+      });
+      if (respondToModeration(res, moderation)) return;
+    }
 
     if (await openDispute(requirement._id))
       return res.status(409).json({ message: 'This requirement is frozen because of an open dispute.' });
@@ -217,6 +231,13 @@ exports.comment = async (req, res) => {
     const text = clean(req.body.text);
     if (!text || text.length > 1000)
       return res.status(400).json({ message: 'A comment must be between 1 and 1000 characters.' });
+    const moderation = await moderateContent({
+      userId: req.user._id,
+      sourceType: 'change_request_comment',
+      sourceId: cr._id,
+      text,
+    });
+    if (respondToModeration(res, moderation)) return;
 
     cr.discussion.push({ author: req.user._id, authorRole: req.party, text, postedAt: new Date() });
     cr.lastActivity = new Date();

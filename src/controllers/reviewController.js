@@ -6,6 +6,7 @@ const Review  = require('../models/Review');
 const { recordBehaviorActivity } = require('../services/behaviorActivityService');
 const User    = require('../models/User');
 const { notify } = require('../services/notificationService');
+const { moderateContent, respondToModeration } = require('../services/contentModerationService');
 let Dispute = null; try { Dispute = require('../models/Dispute'); } catch (_) { /* Module 5 not installed */ }
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -103,6 +104,13 @@ exports.createReview = wrap(async (req, res) => {
   if (!rating) return res.status(400).json({ message: 'Please choose a star rating from 1 to 5.' });
   const comment = String(req.body?.comment || '').trim();
   if (rating <= 2 && comment.length < 10) return res.status(400).json({ message: 'For a low rating, please tell the other person what went wrong (at least 10 characters).' });
+  const moderation = await moderateContent({
+    userId: req.user._id,
+    sourceType: 'review',
+    sourceId: project._id,
+    text: comment,
+  });
+  if (respondToModeration(res, moderation)) return;
 
   const revieweeRole = party === 'client' ? 'freelancer' : 'client';
   const aspects = {};
@@ -138,6 +146,13 @@ exports.reply = wrap(async (req, res) => {
   if (text.length < 2) return res.status(400).json({ message: 'Write your reply first.' });
   const r = await Review.findOne({ _id: req.params.reviewId, reviewee: req.user._id });
   if (!r) return res.status(404).json({ message: 'Review not found.' });
+  const moderation = await moderateContent({
+    userId: req.user._id,
+    sourceType: 'review_reply',
+    sourceId: r._id,
+    text,
+  });
+  if (respondToModeration(res, moderation)) return;
   if (!(r.published || r.publishAt <= new Date())) return res.status(409).json({ message: 'You can reply once the review is public.' });
   if (r.hidden) return res.status(409).json({ message: 'This review is no longer available.' });
   if (r.reply?.text) {

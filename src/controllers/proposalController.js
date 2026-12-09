@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Proposal = require('../models/proposal');
 const { generateProposal } = require('../services/aiProposalService');
+const { moderateContent, respondToModeration } = require('../services/contentModerationService');
 
 const TONES = ['professional', 'friendly', 'concise'];
 
@@ -48,6 +49,13 @@ exports.generate = async (req, res) => {
       return aiDown(res, err);
     }
 
+    const moderation = await moderateContent({
+      userId: req.user._id,
+      sourceType: 'proposal_cover_letter',
+      text: ai.text,
+    });
+    if (respondToModeration(res, moderation)) return;
+
     const proposal = await Proposal.create({
       freelancer: req.user._id,
       jobTitle,
@@ -90,6 +98,14 @@ exports.regenerate = async (req, res) => {
       return aiDown(res, err);
     }
 
+    const moderation = await moderateContent({
+      userId: req.user._id,
+      sourceType: 'proposal_cover_letter',
+      sourceId: proposal._id,
+      text: ai.text,
+    });
+    if (respondToModeration(res, moderation)) return;
+
     proposal.version += 1;
     proposal.generatedProposal = ai.text;
     proposal.generationSource = ai.source;
@@ -119,6 +135,13 @@ exports.update = async (req, res) => {
       if (!generatedProposal.trim()) {
         return res.status(400).json({ message: 'Proposal text cannot be empty.' });
       }
+      const moderation = await moderateContent({
+        userId: req.user._id,
+        sourceType: 'proposal_cover_letter',
+        sourceId: proposal._id,
+        text: generatedProposal,
+      });
+      if (respondToModeration(res, moderation)) return;
       proposal.version += 1;
       proposal.generatedProposal = generatedProposal;
       proposal.generationSource = 'edited';
